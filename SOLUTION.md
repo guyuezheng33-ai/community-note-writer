@@ -66,20 +66,38 @@ PYTHONPATH=src python src/offline/build_rating_signals.py
 ### 第三步：独立验收
 
 ```bash
-PYTHONPATH=src python src/offline/verify.py
+PYTHONPATH=src python src/offline/verify.py                 # L0/L3/L4 信号与注入（23 项）
+PYTHONPATH=src python src/offline/verify_retry.py           # API 重试（7 项）
+PYTHONPATH=src python src/offline/verify_selector.py        # L1 选贴（5 项）
+PYTHONPATH=src python src/offline/verify_provider.py        # provider 切换（19 项）
+PYTHONPATH=src python src/offline/verify_xurl.py            # xurl 路径解析（9 项）
+PYTHONPATH=src python src/offline/verify_admission.py       # 准入判定（5 项）
+PYTHONPATH=src python src/offline/verify_offline_dryrun.py  # 离线模式（17 项）
 ```
 
-21 项断言（含 ratings 信号的区分力检查），任一 FAIL 退出码 1。不要跳过。
+任一 FAIL 退出码 1。不要跳过，也不要用上一次的结论证明这一次。
 
-### 第四步：提交测试注记
+### 第四步：启动 writer
 
 ```bash
 cp .env.example .env
-# 填 XAI_API_KEY；TEST_MODE=true 保持到准入
+# 正式：LLM_PROVIDER=xai，填 XAI_API_KEY；TEST_MODE=true 保持到准入
+# 离线 dry-run：LLM_PROVIDER=deepseek，填 DEEPSEEK_API_KEY
 uv sync
 PYTHONPATH=src python src/main.py --num-posts 10 --dry-run
 PYTHONPATH=src python src/main.py --num-posts 10
 ```
+
+**两个 provider 的能力边界（不可混为一谈）**：
+
+| | `LLM_PROVIDER=xai` | `LLM_PROVIDER=deepseek` |
+|---|---|---|
+| 联网研究 | 有 `web_search` / `x_search` 工具 | **无**，只能复用 feed 里已有的 URL |
+| 用途 | 正式提交、拿 CRH | **只验证流水线**，不产出可提交 note |
+| 拒答行为 | 证据充分时写 note | 主动拒答（禁止编造 URL/假装搜索），这是正确结果 |
+
+离线模式的验收是「拒答合法、零编造 URL、写作链路在给定真实证据时能产出合格格式 note」，
+**不是**「产出 N 条可提交草稿」。真实草稿验收须在 xAI credits 到账后独立重跑。
 
 闸门阈值 `MIN_CLAIM_SCORE` 默认 0.5，可用环境变量覆盖。**这是初始值，需要用你自己账号的 `evaluate_note` 实测分布校准**——先 dry-run 几十条记录分数分布再定。
 
@@ -119,15 +137,25 @@ PYTHONPATH=src python src/check_scores.py           # 查看每条的 evaluator 
 | L2 URL | UrlValidity high ≥95%（官方指标） | <95% |
 | L3 ClaimOpinion | high ≥30% 且 low ≤30%（官方指标） | 不达标 |
 | L4 配额 | 命中率上升且 ≥100 条/周 | 跌破资格线 |
+| **离线模式 A** | 拒答合法、零编造 URL、给定真实证据能产出合格格式 note | 编造 URL / 拒答夹带 note |
+| **真实草稿 B** | xAI credits 到账后 dry-run 产出可提交草稿 | 未执行不得记为通过 |
+
+**验收 A/B 必须分开**：A 是离线流水线验收（本轮 17/17 PASS），B 是正式质量验收
+（**本轮未执行**，需 Grok credits 到账后独立重跑，报告里禁止预填结果）。
 
 ## 未解决 / 需决策
 
-1. **open-weight 奖金（已决策：放弃）**：官网原文核实——bonus 要求主 writer 为 ≤50B
-   open-weight 且**整个计分期不变**（`meet the model-size requirements throughout the
-   official scoring period`），且每队只能一个 writer。这与用 Grok 写作获得更高跨阵营
-   helpfulness（实地论文已核实）直接冲突。$1k–2k bonus 不足以补偿主名次损失。
-   研究环节用 Grok 属官网 not stated 的灰色地带，不为此改架构。证据见
-   `_design/evidence/verified-facts.md` E 节。
+1. **open-weight 奖金（表单选「不」，12/12 前可改）**：官网原文核实——bonus 要求主
+   writer 为 ≤50B open-weight 且**整个计分期不变**（`meet the model-size requirements
+   throughout the official scoring period`），且每队只能一个 writer。这与用 Grok 写作
+   获得更高跨阵营 helpfulness（实地论文已核实）直接冲突，$1k–2k bonus 不足以补偿
+   主名次损失。**更正（2026-11-20 官网原文）**：`Teams may use any model and any tools`
+   + `You may still use any model you like` —— 研究/工具环节用任何模型完全合规，
+   不存在此前所写的「not stated 灰色地带」；唯一限制只针对 bonus 资格本身。
+   官网另明确 `Teams declare model size before official scoring starts, and can change
+   to larger models at any time`，故**当前选「不」不锁死**：qualifying 期间用 ≤50B
+   开源模型做 A/B 对比 `evaluate_note` 分数，若撑得住可在 12/12 计分期开始前改声明。
+   证据见 `_design/evidence/verified-facts.md` E 节。
 2. **`MIN_CLAIM_SCORE` 阈值**：需实测校准。`notes_written` 返回 high/medium/low 三档，
    连续分数需调 `POST /2/evaluate_note`；官方未公布"多少分算 high"。
 3. **L5 反馈闭环**：**已确认可行**——`scoring_status` 字段含 Helpful/Not Helpful/Somewhat

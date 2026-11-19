@@ -1,5 +1,15 @@
+"""LLM 调用层：支持 xAI（正式）与 DeepSeek（离线 dry-run）两个 provider。
+
+设计原则：
+- xAI 路径保持 starter/既有验收完全不变（verify_retry.py 依赖 _make_request 的行为）。
+- DeepSeek 走 OpenAI 兼容 chat/completions，用于在没有 Grok credits 时验证流水线。
+- DeepSeek 没有 web_search / x_search 工具，因此系统提示明确禁止编造 URL 和
+  假装搜索；无法核实时返回 NOT ENOUGH EVIDENCE。这是能力降级，不是放宽判据。
+- 任何 provider 的瞬时失败（429 / 5xx / 网络抖动）都有有界指数退避重试。
+"""
 import json
 import os
+import re
 import time
 
 import requests
@@ -7,6 +17,26 @@ import requests
 _MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 _BASE_DELAY = float(os.getenv("LLM_RETRY_DELAY", "1.0"))
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+_DEEPSEEK_URL = os.getenv(
+    "DEEPSEEK_BASE_URL", "https://api.deepseek.com/chat/completions"
+)
+
+# DeepSeek 无联网工具时的显式降级说明。写进 system prompt，避免模型
+# 按 RESEARCH ORDER 的要求"假装搜索过"并编造来源 URL。
+_DEEPSEEK_SYSTEM = """You are drafting a Community Note in an OFFLINE DRY-RUN environment.
+
+HARD CONSTRAINTS (do not violate):
+- You have NO web search, NO X search, and NO ability to open URLs.
+- NEVER fabricate a URL, source name, search result, or quotation.
+  If a URL appears in the Post description (suggested source links), you may
+  reuse it verbatim; otherwise you must not invent one.
+- Do not claim you verified, opened, or searched anything.
+- If you cannot write a correction that is both verifiable from well-established
+  knowledge AND accompanied by a real URL present in the Post description,
+  set decision to "NOT ENOUGH EVIDENCE" and leave misleading_tags empty.
+- Output ONE valid JSON object only. No markdown fences, no prose outside JSON.
+"""
 
 
 def _make_request(payload: dict) -> str:
@@ -47,15 +77,109 @@ def _make_request(payload: dict) -> str:
     raise Exception("Request failed after retries")
 
 
+def _make_deepseek_request(payload: dict) -> str:
+    """Call DeepSeek chat/completions and return the assistant message content.
+
+    与 _make_request 相同的重试策略；仅端点、鉴权头与响应解析不同。
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {os.getenv('DEEPSEEK_API_KEY')}",
+    }
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            response = requests.post(_DEEPSEEK_URL, headers=headers, json=payload, timeout=300)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == _MAX_RETRIES:
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e
+            time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
+            continue
+        if response.status_code == 200:
+            data = response.json()
+            try:
+                return data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError) as e:
+                raise Exception(f"Unexpected DeepSeek response shape: {str(data)[:300]}") from e
+        if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
+            raise Exception(f"Error making request: {response.status_code} {response.text}")
+        retry_after = response.headers.get("Retry-After")
+        delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
+        time.sleep(min(delay, 60))
+    raise Exception("Request failed after retries")
+
+
+def _parse_json_object(raw: str) -> dict:
+    """从可能带 markdown fence 的文本里解析出唯一的 JSON 对象。"""
+    text = (raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise Exception(f"Model did not return a JSON object: {text[:300]}")
+    parsed = json.loads(text[start : end + 1])
+    if not isinstance(parsed, dict):
+        raise Exception("Model returned JSON that is not an object")
+    return parsed
+
+
+_DEEPSEEK_OFFLINE_OVERRIDE = """=== OFFLINE MODE OVERRIDE (highest priority; read before the task below) ===
+This run has NO live research tools. The "RESEARCH ORDER" section in the task below
+is therefore REPLACED by these rules:
+1. Do NOT search X or the web. Do NOT claim you did. Ignore any instruction to do so.
+2. You may ONLY reuse URLs literally present in the Post description
+   (the "Source links suggested by note requesters" section), verbatim.
+   If that section is absent or empty, you have no citable URL and MUST return
+   decision = "NOT ENOUGH EVIDENCE".
+3. Never invent a URL, a source name, a date, a quotation, or a search result.
+4. Only correct concrete, well-established factual errors you are highly confident
+   about. If the post is opinion, satire, or lacks a checkable claim, return
+   decision = "NO NOTE NEEDED".
+5. Keep every other writing rule (<=280 chars excluding URLs, neutral tone,
+   direct correction, M-class only, no opinion/speculation) unchanged.
+This is a pipeline dry-run: a refusal is a CORRECT and preferred outcome here.
+=== END OVERRIDE ===
+
+"""
+
+
+def _deepseek_json_response(prompt: str, schema: dict) -> dict:
+    """DeepSeek 离线路径：JSON 模式 + 显式 schema 提示 + 禁止编造来源。"""
+    model = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": _DEEPSEEK_SYSTEM
+                + "\nRequired JSON schema (informative, not enforced by the API):\n"
+                + json.dumps(schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": _DEEPSEEK_OFFLINE_OVERRIDE + prompt},
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1200,
+        "temperature": 0.2,
+    }
+    return _parse_json_object(_make_deepseek_request(payload))
+
+
 def get_grok_search_json_response(
     prompt: str,
     schema: dict,
     model: str = "grok-4.3",
 ) -> dict:
+    """返回符合 schema 的 dict。
+
+    LLM_PROVIDER=xai（默认）：一次调用让 Grok 搜索 web/X 并以严格 JSON schema 作答。
+    LLM_PROVIDER=deepseek：离线 dry-run 路径，无联网工具，禁止编造来源。
     """
-    One call that lets Grok search the web and X, and answer with JSON
-    matching `schema`.
-    """
+    provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
+    if provider == "deepseek":
+        return _deepseek_json_response(prompt, schema)
+    if provider != "xai":
+        raise Exception(
+            f"Unknown LLM_PROVIDER={provider!r}; expected 'xai' or 'deepseek'"
+        )
+
     payload = {
         "model": model,
         "input": [{"role": "user", "content": prompt}],

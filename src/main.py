@@ -31,9 +31,16 @@ def _xurl_error_details(exc: Exception) -> str:
 
 
 def _check_setup() -> None:
-    if not os.getenv("XAI_API_KEY"):
-        sys.exit("XAI_API_KEY is not set. Copy .env.example to .env and fill in your xAI API key.")
-    if shutil.which("xurl") is None:
+    provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
+    required_key = "DEEPSEEK_API_KEY" if provider == "deepseek" else "XAI_API_KEY"
+    if not os.getenv(required_key):
+        sys.exit(
+            f"{required_key} is not set (LLM_PROVIDER={provider}). "
+            "Copy .env.example to .env and fill in the matching key."
+        )
+    from cnapi.xurl_util import resolve_xurl
+    xurl_bin = resolve_xurl()
+    if not shutil.which(xurl_bin) and not os.path.isfile(xurl_bin):
         sys.exit("xurl is not installed, or its folder is not on your PATH. See README step A.1.")
 
 
