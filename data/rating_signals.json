@@ -1,0 +1,290 @@
+{
+ "meta": {
+  "built_at": "2026-11-19T15:12:53.015741+00:00",
+  "shards_scanned": 9,
+  "notes_with_ratings": 3406159,
+  "helpful_ratings": 149874271,
+  "not_helpful_ratings": 87216677,
+  "compliance": "statistical aggregation only; no model training",
+  "redesign_note": "S5 changed from agree/disagree consensus to rating-distribution calibration; see evidence/s5_redesign.md"
+ },
+ "S5_rating_calibration": {
+  "helpful_rate": {
+   "n": 3406159,
+   "mean": 0.6505,
+   "p25": 0.43779342723004694,
+   "median": 0.7142857142857143,
+   "p75": 0.9139784946236559
+  },
+  "ratings_per_note": {
+   "n": 3406159,
+   "mean": 71.4313,
+   "p25": 6,
+   "median": 21,
+   "p75": 69
+  },
+  "level_counts": {
+   "SOMEWHAT_HELPFUL": 6215447,
+   "HELPFUL": 149874271,
+   "NOT_HELPFUL": 87216677
+  },
+  "rating_source_buckets": {
+   "DEFAULT": 240934686,
+   "POPULATION_SAMPLED": 2371709
+  },
+  "interpretation": "helpful_rate 是历史注记收到的 helpful 比例分布（SOMEWHAT 半权）。可用来校准 evaluate_note 阈值，以及提交后判断早期评分是否异常低。注意：这是历史分布，不是 CRH 标签，也不含立场信息。"
+ },
+ "S6_nothelpful_combos": [
+  {
+   "tags": [
+    "notHelpfulNoteNotNeeded"
+   ],
+   "count": 8103112
+  },
+  {
+   "tags": [
+    "notHelpfulMissingKeyPoints"
+   ],
+   "count": 6801950
+  },
+  {
+   "tags": [
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded"
+   ],
+   "count": 5036206
+  },
+  {
+   "tags": [
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 3756767
+  },
+  {
+   "tags": [
+    "notHelpfulIncorrect"
+   ],
+   "count": 2889857
+  },
+  {
+   "tags": [
+    "notHelpfulSourcesMissingOrUnreliable"
+   ],
+   "count": 1667725
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulHardToUnderstand",
+    "notHelpfulIncorrect",
+    "notHelpfulIrrelevantSources",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation",
+    "notHelpfulOther",
+    "notHelpfulSourcesMissingOrUnreliable",
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 1664353
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased"
+   ],
+   "count": 1533219
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded"
+   ],
+   "count": 1320461
+  },
+  {
+   "tags": [
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 1198248
+  },
+  {
+   "tags": [
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 1128419
+  },
+  {
+   "tags": [
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 1126844
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulHardToUnderstand",
+    "notHelpfulIncorrect",
+    "notHelpfulIrrelevantSources",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation",
+    "notHelpfulSourcesMissingOrUnreliable",
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 1082294
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulMissingKeyPoints"
+   ],
+   "count": 1073419
+  },
+  {
+   "tags": [
+    "notHelpfulOther"
+   ],
+   "count": 1041414
+  },
+  {
+   "tags": [
+    "notHelpfulIncorrect",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 900070
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 836418
+  },
+  {
+   "tags": [
+    "notHelpfulIrrelevantSources"
+   ],
+   "count": 768440
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulNoteNotNeeded"
+   ],
+   "count": 752449
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 731314
+  },
+  {
+   "tags": [
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 689615
+  },
+  {
+   "tags": [
+    "notHelpfulOpinionSpeculation",
+    "notHelpfulSourcesMissingOrUnreliable"
+   ],
+   "count": 683504
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 648523
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulHardToUnderstand",
+    "notHelpfulIncorrect",
+    "notHelpfulIrrelevantSources",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulOpinionSpeculation",
+    "notHelpfulOther",
+    "notHelpfulSourcesMissingOrUnreliable",
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 622793
+  },
+  {
+   "tags": [
+    "notHelpfulIncorrect",
+    "notHelpfulMissingKeyPoints"
+   ],
+   "count": 577083
+  },
+  {
+   "tags": [
+    "notHelpfulIncorrect",
+    "notHelpfulSourcesMissingOrUnreliable"
+   ],
+   "count": 491053
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulOpinionSpeculation"
+   ],
+   "count": 481927
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulHardToUnderstand",
+    "notHelpfulIncorrect",
+    "notHelpfulIrrelevantSources",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulOpinionSpeculation",
+    "notHelpfulSourcesMissingOrUnreliable",
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 450099
+  },
+  {
+   "tags": [
+    "notHelpfulIncorrect",
+    "notHelpfulIrrelevantSources"
+   ],
+   "count": 440786
+  },
+  {
+   "tags": [
+    "notHelpfulArgumentativeOrBiased",
+    "notHelpfulMissingKeyPoints",
+    "notHelpfulNoteNotNeeded",
+    "notHelpfulSpamHarassmentOrAbuse"
+   ],
+   "count": 437558
+  }
+ ],
+ "S7_helpful_reasons": {
+  "hit_rate_among_helpful": {
+   "helpfulUnbiasedLanguage": 0.4605,
+   "helpfulAddressesClaim": 0.6452,
+   "helpfulGoodSources": 0.524,
+   "helpfulInformative": 0.0,
+   "helpfulClear": 0.6754,
+   "helpfulImportantContext": 0.6627,
+   "helpfulEmpathetic": 0.0,
+   "helpfulUniqueContext": 0.0,
+   "helpfulOther": 0.0944
+  },
+  "interpretation": "各 helpful 理由在 HELPFUL 评分中的命中率。命中率高的要素（如 unbiased language、addresses claim）是历史评分者认可注记的主要原因，writing 层应优先满足。"
+ }
+}
