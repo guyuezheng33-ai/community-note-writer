@@ -145,7 +145,7 @@ def main():
     try:
         telemetry.log_event(lp, run_id="r1", stage="gate", post_id="p1",
                             provider="x", model="m",
-                            api_key="sk-72181432cf4b447b8525e342accf71e6")
+                            api_key="sk-TEST-DUMMY-NOT-A-REAL-KEY-000000")
         check("反例：疑似密钥被拒绝写入", False)
     except ValueError:
         check("反例：疑似密钥被拒绝写入", True)

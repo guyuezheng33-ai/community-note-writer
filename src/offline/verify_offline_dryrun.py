@@ -24,6 +24,12 @@ import dotenv
 dotenv.load_dotenv(os.path.join(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))), ".env"))
 
+# 本脚本是「离线验收」，必须自锁定 provider，不能继承 .env 里当前的
+# LLM_PROVIDER（否则切到 qwen/xai 后本脚本会假 FAIL 并走错 mock 层）。
+# 生产 .env 不受影响：这里只改本进程的环境。
+os.environ["LLM_PROVIDER"] = "deepseek"
+os.environ["DEEPSEEK_MODEL"] = "deepseek-flash"
+
 PASS, FAIL = [], []
 
 
