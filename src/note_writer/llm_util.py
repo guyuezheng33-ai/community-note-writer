@@ -187,7 +187,12 @@ HARD CONSTRAINTS:
 2. Never fabricate a URL, source name, date, quotation, or search result.
 3. If you cannot find a real, working source that supports a concrete correction,
    set decision = "NOT ENOUGH EVIDENCE".
-4. Keep every other writing rule (<=280 chars excluding URLs, neutral tone, direct
+4. URL DOMAIN RULE (critical): use ONLY URLs that are either (a) literally present
+   in the Post description, or (b) returned verbatim by your web search results.
+   Copy the exact URL string. NEVER invent, guess, normalize, or alter a domain
+   (e.g. do not turn irangov.ir into iran.gov.ir). A plausible-looking but
+   unverified URL is a fabrication and will be rejected.
+5. Keep every other writing rule (<=280 chars excluding URLs, neutral tone, direct
    correction, M-class only, no opinion/speculation) unchanged.
 === END ONLINE NOTE ===
 
