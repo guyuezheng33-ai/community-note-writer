@@ -45,6 +45,8 @@ check("联网档返回 dict", isinstance(out, dict) and out.get("decision") == "
 check("联网档带 enable_search", cap.get("enable_search") is True)
 check("联网档带 enable_source", (cap.get("search_options") or {}).get("enable_source") is True)
 check("联网档 prompt 含在线研究说明", "ONLINE MODE" in cap["messages"][1]["content"])
+check("联网档 prompt 含 URL 域名硬约束（防域名幻觉）",
+      "URL DOMAIN RULE" in cap["messages"][1]["content"] and "NEVER invent" in cap["messages"][1]["content"])
 check("只打千问不打 x.ai", nq == 1 and nx == 0 and nd == 0)
 check("payload 不含密钥值", "sk-test-not-a-real-key" not in json.dumps(cap))
 
