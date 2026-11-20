@@ -57,7 +57,12 @@ def _log_path() -> str:
 
 def _provider_model() -> tuple:
     provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
-    model = os.getenv("DEEPSEEK_MODEL", "deepseek-flash") if provider == "deepseek" else "grok-4.3"
+    if provider == "deepseek":
+        model = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+    elif provider == "qwen":
+        model = os.getenv("QWEN_MODEL", "qwen-plus")
+    else:
+        model = os.getenv("XAI_MODEL", "grok-4.3")
     return provider, model
 
 
@@ -69,7 +74,8 @@ def _xurl_error_details(exc: Exception) -> str:
 
 def _check_setup() -> None:
     provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
-    required_key = "DEEPSEEK_API_KEY" if provider == "deepseek" else "XAI_API_KEY"
+    key_by_provider = {"deepseek": "DEEPSEEK_API_KEY", "qwen": "QWEN_API_KEY"}
+    required_key = key_by_provider.get(provider, "XAI_API_KEY")
     if not os.getenv(required_key):
         sys.exit(
             f"{required_key} is not set (LLM_PROVIDER={provider}). "

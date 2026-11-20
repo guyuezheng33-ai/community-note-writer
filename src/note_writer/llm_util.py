@@ -1,10 +1,12 @@
-"""LLM 调用层：支持 xAI（正式）与 DeepSeek（离线 dry-run）两个 provider。
+"""LLM 调用层：支持 xAI（正式）、DeepSeek（离线）与 Qwen 千问（联网/离线两用）三个 provider。
 
 设计原则：
 - xAI 路径保持 starter/既有验收完全不变（verify_retry.py 依赖 _make_request 的行为）。
 - DeepSeek 走 OpenAI 兼容 chat/completions，用于在没有 Grok credits 时验证流水线。
-- DeepSeek 没有 web_search / x_search 工具，因此系统提示明确禁止编造 URL 和
-  假装搜索；无法核实时返回 NOT ENOUGH EVIDENCE。这是能力降级，不是放宽判据。
+- Qwen 走百炼 OpenAI 兼容端点：QWEN_OFFLINE=false（默认）用 qwen-plus + enable_search
+  联网；QWEN_OFFLINE=true 或 open-weight 档（a3b/27b 等）强制离线，禁止编造 URL。
+- 无联网工具时系统提示明确禁止编造 URL 和假装搜索；无法核实时返回 NOT ENOUGH EVIDENCE。
+  这是能力降级，不是放宽判据。
 - 任何 provider 的瞬时失败（429 / 5xx / 网络抖动）都有有界指数退避重试。
 """
 import json
@@ -42,6 +44,21 @@ def _record_usage(data: dict) -> None:
 _DEEPSEEK_URL = os.getenv(
     "DEEPSEEK_BASE_URL", "https://api.deepseek.com/chat/completions"
 )
+_QWEN_URL = os.getenv(
+    "QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+)
+# 千问联网档（闭源 qwen-plus）才有 enable_search；open-weight 档（qwen3.x-35b-a3b /
+# qwen3.8-27b 等）实测 enable_search 被接受但不真联网，因此强制按离线处理，
+# 否则模型会"以为自己搜过"而编造来源。
+_QWEN_OFFLINE_MODELS = ("a3b", "-27b", "-32b", "-14b", "-8b", "-4b")
+
+
+def _qwen_is_offline(model: str, explicit: str | None = None) -> bool:
+    """决定千问是否按离线处理：显式 env 优先，其次按模型名识别 open-weight 档。"""
+    flag = explicit if explicit is not None else os.getenv("QWEN_OFFLINE")
+    if flag is not None:
+        return str(flag).strip().lower() in ("true", "1", "yes")
+    return any(token in (model or "").lower() for token in _QWEN_OFFLINE_MODELS)
 
 # DeepSeek 无联网工具时的显式降级说明。写进 system prompt，避免模型
 # 按 RESEARCH ORDER 的要求"假装搜索过"并编造来源 URL。
@@ -131,6 +148,52 @@ def _make_deepseek_request(payload: dict) -> str:
     raise Exception("Request failed after retries")
 
 
+def _make_qwen_request(payload: dict) -> str:
+    """Call Qwen (DashScope OpenAI-compatible) chat/completions; return message content.
+
+    与 _make_deepseek_request 相同的重试策略；仅端点与鉴权头不同。
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {os.getenv('QWEN_API_KEY')}",
+    }
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            response = requests.post(_QWEN_URL, headers=headers, json=payload, timeout=300)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == _MAX_RETRIES:
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e
+            time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
+            continue
+        if response.status_code == 200:
+            data = response.json()
+            _record_usage(data)
+            try:
+                return data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError) as e:
+                raise Exception(f"Unexpected Qwen response shape: {str(data)[:300]}") from e
+        if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
+            raise Exception(f"Error making request: {response.status_code} {response.text}")
+        retry_after = response.headers.get("Retry-After")
+        delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
+        time.sleep(min(delay, 60))
+    raise Exception("Request failed after retries")
+
+
+_QWEN_ONLINE_NOTE = """=== QWEN ONLINE MODE ===
+You have web search enabled (enable_search). Use it to find real, current sources.
+HARD CONSTRAINTS:
+1. Open/verify every source URL you cite; it must return a real page and support the claim.
+2. Never fabricate a URL, source name, date, quotation, or search result.
+3. If you cannot find a real, working source that supports a concrete correction,
+   set decision = "NOT ENOUGH EVIDENCE".
+4. Keep every other writing rule (<=280 chars excluding URLs, neutral tone, direct
+   correction, M-class only, no opinion/speculation) unchanged.
+=== END ONLINE NOTE ===
+
+"""
+
+
 def _parse_json_object(raw: str) -> dict:
     """从可能带 markdown fence 的文本里解析出唯一的 JSON 对象。"""
     text = (raw or "").strip()
@@ -185,6 +248,34 @@ def _deepseek_json_response(prompt: str, schema: dict) -> dict:
     return _parse_json_object(_make_deepseek_request(payload))
 
 
+def _qwen_json_response(prompt: str, schema: dict) -> dict:
+    """千问路径：联网档带 enable_search；open-weight 档强制离线降级。两者都禁编造 URL。"""
+    model = os.getenv("QWEN_MODEL", "qwen-plus")
+    offline = _qwen_is_offline(model)
+    system = (
+        _DEEPSEEK_SYSTEM
+        + "\nRequired JSON schema (informative, not enforced by the API):\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": (_DEEPSEEK_OFFLINE_OVERRIDE if offline else _QWEN_ONLINE_NOTE) + prompt,
+            },
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1400,
+        "temperature": 0.2,
+    }
+    if not offline:
+        payload["enable_search"] = True
+        payload["search_options"] = {"enable_source": True, "forced_search": True, "search_strategy": "max"}
+    return _parse_json_object(_make_qwen_request(payload))
+
+
 def get_grok_search_json_response(
     prompt: str,
     schema: dict,
@@ -194,13 +285,16 @@ def get_grok_search_json_response(
 
     LLM_PROVIDER=xai（默认）：一次调用让 Grok 搜索 web/X 并以严格 JSON schema 作答。
     LLM_PROVIDER=deepseek：离线 dry-run 路径，无联网工具，禁止编造来源。
+    LLM_PROVIDER=qwen：百炼联网档（qwen-plus）或 open-weight 档（强制离线）。
     """
     provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
     if provider == "deepseek":
         return _deepseek_json_response(prompt, schema)
+    if provider == "qwen":
+        return _qwen_json_response(prompt, schema)
     if provider != "xai":
         raise Exception(
-            f"Unknown LLM_PROVIDER={provider!r}; expected 'xai' or 'deepseek'"
+            f"Unknown LLM_PROVIDER={provider!r}; expected 'xai', 'deepseek' or 'qwen'"
         )
 
     payload = {
