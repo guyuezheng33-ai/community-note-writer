@@ -1,6 +1,9 @@
 # Secrets
 .env
 
+# Runtime machine state (quota counter, idempotency set, cost audit log)
+data/ops/
+
 # Python / uv
 .venv/
 __pycache__/
