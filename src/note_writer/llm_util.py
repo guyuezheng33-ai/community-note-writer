@@ -18,6 +18,27 @@ _MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 _BASE_DELAY = float(os.getenv("LLM_RETRY_DELAY", "1.0"))
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
+# Objective token accounting for the mandatory cost section of the write-up.
+# Only counts are stored - no prices are assumed (see ops/telemetry.py).
+# Reading this after a call is optional; nothing in the JSON contract changes.
+LAST_USAGE: dict = {}
+
+
+def _record_usage(data: dict) -> None:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return
+    tin = usage.get("input_tokens", usage.get("prompt_tokens"))
+    tout = usage.get("output_tokens", usage.get("completion_tokens"))
+    LAST_USAGE.clear()
+    LAST_USAGE.update(
+        {
+            "input_tokens": int(tin) if tin is not None else None,
+            "output_tokens": int(tout) if tout is not None else None,
+            "total_tokens": int(usage["total_tokens"]) if usage.get("total_tokens") is not None else None,
+        }
+    )
+
 _DEEPSEEK_URL = os.getenv(
     "DEEPSEEK_BASE_URL", "https://api.deepseek.com/chat/completions"
 )
@@ -60,6 +81,7 @@ def _make_request(payload: dict) -> str:
             continue
         if response.status_code == 200:
             data = response.json()
+            _record_usage(data)
             if data.get("output_text"):
                 return data["output_text"]
             return "".join(
@@ -96,6 +118,7 @@ def _make_deepseek_request(payload: dict) -> str:
             continue
         if response.status_code == 200:
             data = response.json()
+            _record_usage(data)
             try:
                 return data["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError) as e:

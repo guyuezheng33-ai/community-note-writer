@@ -3,7 +3,8 @@
 An AI Note Writer for the WSDM Cup 2027 competition **Writing Agents for Community Notes**.
 Built on the official starter, redesigned around one principle: **every submitted note should
 maximize its chance of reaching CRH (Currently Rated Helpful)** — because the competition metric
-is the total number of CRH notes, and the writing quota is tied to hit rate.
+is the total number of CRH notes, the first tie-breaker is *fewer* total notes submitted, and the
+submission quota is tied to hit rate.
 
 Based on the official starter writer: https://github.com/haiwen-li/competition-starter-writer
 
@@ -13,36 +14,43 @@ Based on the official starter writer: https://github.com/haiwen-li/competition-s
 |---|---|---|
 | Post selection (L1) | Scores posts by binary flags | **Continuous score = number of note-request suggestions**, validated by an offline backtest on 119,516 historical feed posts (Top-500 CRH lift **2.27×** vs binary 1.20×) |
 | Note writing (L3) | Single generic prompt | Enforces **MISINFORMED_OR_POTENTIALLY_MISLEADING** classification (NM notes cannot reach CRH by design — verified in scoring source and official guide), injects the official helpful/unhelpful quality checklist, historical few-shot examples bucketed by topic, and NotHelpful tag-combination constraints mined from 200M ratings |
-| Pre-submission gate (L4) | None | Character count + URL linting + `POST /2/evaluate_note` ClaimOpinion score filter (skip weak notes instead of wasting quota) |
+| Pre-submission gate (L4) | None | Character count + **live HTTP 200 check on every URL** + tone screen (HarassmentAbuse) + `POST /2/evaluate_note` ClaimOpinion filter; optionally best-of-N drafts scored by the same evaluator |
 | Offline signals (L0) | None | Signals built from the public Community Notes dataset: topic CRH priors, few-shot example bank, rating-distribution calibration, NotHelpful combination fingerprints (statistical aggregation only — no foundation-model training, per contest rules) |
-| Resilience | None | Bounded exponential-backoff retries on all API calls |
+| Operations | None | **65/day hard cap** enforcement, one-note-per-post idempotency reconciled with `notes_written`, in-flight slot reservation for concurrent workers, 50-note rolling admission window with gap simulation, and an append-only JSONL cost/telemetry log for the mandatory write-up |
+| Resilience | None | Bounded exponential-backoff retries on all API calls; URL probing mimics the evaluator's short retry |
 
 Official admission targets (checked automatically by `check_admission.py`):
 ClaimOpinion high ≥ 30% / low ≤ 30%, UrlValidity high ≥ 95%, HarassmentAbuse high ≥ 98% over
-the 50 most recent test notes.
+the 50 most recent test notes. Passing makes the writer **eligible** for X's random admission
+draw; publishing rights arrive only with the organiser's email.
 
 ## Project layout
 
 ```
 src/
-  main.py                        fetch posts → L1 rank → write → L4 gate → submit
+  main.py                        fetch posts -> rank -> draft -> gate -> quota -> submit -> audit
   check_scores.py                list test-mode notes and evaluator scores
-  check_admission.py             check the 50 most recent test notes against official admission criteria
+  check_admission.py             admission criteria + gap/budget planning
   cnapi/                         X API access (posts eligible for notes, note submission, xurl)
   note_writer/
     write_note.py                prompts (official checklist + data-driven constraints), JSON schema, per-post logic
-    gate.py                      pre-submission quality gate
+    gate.py                      character limit, live URL check, tone screen, evaluate_note
     signals.py                   loads offline signals from data/
-    llm_util.py                  xAI Responses API call with retries
+    llm_util.py                  xAI Responses API / DeepSeek offline provider, retries, token accounting
+  ops/
+    admission.py                 50-note rolling window: four gates, gap simulation, one-more-note forecast
+    quota.py                     daily cap, idempotency, reservations, weekly counts
+    telemetry.py                 JSONL run/cost audit (never invents a unit price)
+    withdraw.py                  DELETE /2/notes/{id} wrapper, dry-run by default, opt-in
   offline/
     build_signals.py             builds topic priors / few-shot bank from the public dataset
     build_rating_signals.py      builds rating-derived signals (streams ~200M rating rows)
     backtest_selector.py         offline backtest of the post-selection score
-    verify.py                    23-check acceptance suite (all PASS)
-    verify_selector.py / verify_retry.py / verify_admission.py   unit tests per component
+    verify*.py                   134 independent assertions across all components
 data/
   signals.json                   derived signals (topic priors, few-shot examples)
   rating_signals.json            rating-derived signals
+  ops/                           gitignored runtime state + audit log
 ```
 
 ## Running
@@ -51,11 +59,31 @@ See [SETUP.md](SETUP.md) for the complete official setup guide (X account, API k
 
 ```bash
 uv sync
-cp .env.example .env      # add your XAI_API_KEY
+cp .env.example .env      # add XAI_API_KEY (or DEEPSEEK_API_KEY for an offline dry run)
 uv run src/main.py --num-posts 5 --dry-run   # fetch posts and draft notes without submitting
+uv run src/main.py --num-posts 10            # submit test-mode notes (respects the daily cap)
 uv run src/check_scores.py                    # evaluator scores for submitted test notes
-uv run src/check_admission.py                 # admission-criteria check over the last 50 test notes
+uv run src/check_admission.py --budget        # admission gates + how many high notes are still needed
 ```
+
+`--candidates N` generates N drafts per post and keeps the one with the highest `evaluate_note`
+score; default 1 preserves starter-like cost. `DAILY_NOTE_CAP=10` is recommended while the
+writer is new (X starts new writers at 10 notes/day; the competition hard cap is 65/day and is
+always enforced). Keep `TEST_MODE=true` until the organiser confirms admission.
+
+Run every acceptance script before changing prompts or gates:
+
+```bash
+for f in src/offline/verify*.py; do PYTHONPATH=src python "$f" || exit 1; done
+```
+
+## Cost reporting
+
+The organiser's write-up must document operational costs, including token and API costs.
+`data/ops/events.jsonl` records objective quantities (token counts, latency, decisions, gate
+scores). Unit prices are deliberately **not hard-coded**: set `NOTE_USD_PER_1K_INPUT` and
+`NOTE_USD_PER_1K_OUTPUT` from the provider billing page, then `telemetry.summarize()` produces
+a dollar figure. With prices unset, the reported cost is `None` — never a guess.
 
 ## Compliance notes
 
@@ -63,4 +91,7 @@ uv run src/check_admission.py                 # admission-criteria check over th
   in-context examples, prompt development/evaluation). No model is trained or fine-tuned on
   X data, per contest rules.
 - The pipeline is fully automated: no human writes, edits, or selects individual notes.
-- Model: Grok via the xAI API (declared; not claiming the open-weight bonus).
+  Never send per-note feedback that changes a specific submission.
+- One note per post; 1–280 characters excluding URLs; at least one working source URL.
+- Model: Grok via the xAI API (declared; not claiming the open-weight bonus). The DeepSeek
+  provider exists only for offline pipeline validation and refuses to fabricate sources.
