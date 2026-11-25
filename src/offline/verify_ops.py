@@ -202,9 +202,16 @@ def main():
     # ---------------- main wiring ----------------
     print("\n=== 主流程接线 ===")
     import main as m
+    threshold = m.min_claim_score()
     check("MIN_CLAIM_SCORE 在 .env 加载后生效（修复静默配置失效）",
-          isinstance(m.min_claim_score(), float) and m.min_claim_score() > 0,
-          f"value={m.min_claim_score()}")
+          isinstance(threshold, float), f"value={threshold}")
+    # 2026-11-25 实测校准（POST /2/notes/evaluate 真实返回）：
+    #   好事实 note：-0.89 / +1.02 ；差 note（观点/无关/空洞/无来源）：-5.80..-3.07
+    # 阈值必须高于最好差 note 且低于最差好 note，否则会误杀好 note 或放进差 note。
+    check("反例：阈值不得高到误杀实测好 note（-0.89）", threshold < -0.89,
+          f"threshold={threshold}")
+    check("反例：阈值不得低到放进实测差 note（-3.07）", threshold > -3.07,
+          f"threshold={threshold}")
 
     cands = [SimpleNamespace(note_text="candidate A https://example.com"),
              SimpleNamespace(note_text="candidate B https://example.com")]

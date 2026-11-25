@@ -44,7 +44,12 @@ def _env_int(name: str, default: int) -> int:
 
 
 def min_claim_score() -> float:
-    return float(os.getenv("MIN_CLAIM_SCORE", "0.5"))
+    # Calibrated 2026-11-25 from real POST /2/notes/evaluate responses:
+    #   good factual notes (with source): -0.89 / +1.02
+    #   opinion / irrelevant / no-source: -5.80 .. -3.07
+    # The old 0.5 default had no empirical basis and rejected every good note.
+    # -1.5 sits above all observed bad notes with margin, below all good notes.
+    return float(os.getenv("MIN_CLAIM_SCORE", "-1.5"))
 
 
 def _state_path() -> str:
@@ -137,7 +142,9 @@ def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
         _log(ctx, "llm", post.post.post_id, candidate=i, decision=decision,
              latency_ms=round((time.time() - t0) * 1000, 1),
              input_tokens=lu.LAST_USAGE.get("input_tokens"),
-             output_tokens=lu.LAST_USAGE.get("output_tokens"))
+             output_tokens=lu.LAST_USAGE.get("output_tokens"),
+             note_text=(result.note.note_text if result.note else None),
+             refusal=(result.refusal if result.refusal else None))
         if first is None:
             first = result
         if result.note:

@@ -161,8 +161,16 @@ def evaluate_claim_opinion(note_text: str, post_id: str) -> Optional[float]:
         return None
 
 
-def gate(note_text: str, post_id: str, min_claim_score: float = 0.5) -> GateResult:
-    """Ordered gates: characters -> live URL -> tone -> claim_opinion."""
+def gate(note_text: str, post_id: str, min_claim_score: Optional[float] = None) -> GateResult:
+    """Ordered gates: characters -> live URL -> tone -> claim_opinion.
+
+    ``min_claim_score=None`` reads the configured threshold at CALL time (not
+    import time), so a .env change takes effect without a code edit. An
+    explicit float still overrides, keeping the original signature usable.
+    """
+    if min_claim_score is None:
+        raw = os.getenv("MIN_CLAIM_SCORE", "-1.5").strip()
+        min_claim_score = float(raw) if raw else -1.5
     n = count_chars(note_text)
     if n < 1 or n > 280:
         return GateResult(False, f"char count {n} outside 1..280", char_count=n)
