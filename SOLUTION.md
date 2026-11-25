@@ -130,7 +130,12 @@ PYTHONPATH=src python src/check_admission.py --budget        # 四指标 + 还�
 离线验收判的是「拒答合法、零编造 URL、给定真实证据时能产出合格格式 note」，
 **不是**「产出 N 条可提交草稿」。真实草稿验收须在 Grok credits 到账后独立重跑。
 
-`MIN_CLAIM_SCORE` 默认 0.5 是初始值，须用自己账号的 `evaluate_note` 实测分布校准。
+`MIN_CLAIM_SCORE=-1.5` 已于 2026-11-25 用本账号 `POST /2/notes/evaluate` 的
+8 个真实分数样本校准（好事实 note -0.89/+1.02；观点/无关/无来源 -5.8..-3.07），
+边界与 14 项可拒绝验收固化在 `verify_score_calibration.py`。**官方 API 文档未给阈值
+或范围**，此值仅对本账号有效，换账号须重测。校准后 8 帖 dry-run 产出
+3 条通过闸门的真实草稿（URL 全部实测 HTTP 200），证据见
+`_design/evidence/round6_xai_activation_and_calibration.md`。
 
 ## 五、准入与配额运营
 
@@ -180,7 +185,8 @@ PYTHONPATH=src python src/check_admission.py --budget        # 四指标 + 还�
    用数据决定，不拍脑袋。未核实点：「open-weight 模型通过托管 API 调用」是否满足
    `using an open-weight model`（官网只说 open-weight，未说必须 self-host），若要争取须
    邮件 `noteagents@googlegroups.com` 确认。
-2. **`MIN_CLAIM_SCORE` 阈值**：官方未公布「多少分算 high」，须实测校准。
+2. **`MIN_CLAIM_SCORE` 阈值**：官方未公布「多少分算 high」；本账号已实测校准为 -1.5
+   （见第五节），但**换账号仍须重测**——好 note 绝对分因帖而异，不可照搬。
 3. **L5 反馈闭环**：`scoring_status` 结构已确认（Helpful/NotHelpful/Somewhat 计数 + rating
    tags + Positive/Neutral/Negative 三桶因子，最近 500 条评分），但需 writing impact ≥100
    才返回。达到门槛后可落地「未达 CRH 的 note 在 1h/3h 重跑」的 Revision Queue。
