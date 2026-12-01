@@ -6,18 +6,17 @@ rejected.
 
 Run: PYTHONPATH=src python src/offline/verify_ops.py
 """
-import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ops import admission, quota, telemetry, withdraw  # noqa: E402
-from note_writer import gate as gate_mod  # noqa: E402
+from note_writer import gate as gate_mod
+from ops import admission, quota, telemetry, withdraw
 
 PASS, FAIL = [], []
 
@@ -97,8 +96,8 @@ def main():
     check("竞赛硬上限 65 不可被配置绕过", quota.effective_cap(999) == 65)
     check("新 writer 阶段可下调到 10", quota.effective_cap(10) == 10)
     s = quota.QuotaState()
-    day1 = datetime(2026, 11, 20, tzinfo=timezone.utc)
-    day2 = datetime(2026, 11, 21, tzinfo=timezone.utc)
+    day1 = datetime(2026, 11, 20, tzinfo=UTC)
+    day2 = datetime(2026, 11, 21, tzinfo=UTC)
     for i in range(65):
         quota.record(s, f"p{i}", now=day1)
     ok, why = quota.can_submit(s, "p66", now=day1)
@@ -128,7 +127,7 @@ def main():
     # ---------------- telemetry ----------------
     print("\n=== 成本审计（write-up 硬要求） ===")
     lp = os.path.join(tmp, "events.jsonl")
-    base = dict(run_id="r1", stage="gate", post_id="p1", provider="xai", model="grok-4.3")
+    base = {"run_id": "r1", "stage": "gate", "post_id": "p1", "provider": "xai", "model": "grok-4.3"}
     telemetry.log_event(lp, **base, decision="gated", input_tokens=100, output_tokens=20)
     telemetry.log_event(lp, **{**base, "stage": "llm"}, decision="note",
                         input_tokens=900, output_tokens=80)
@@ -142,13 +141,16 @@ def main():
     check("配置单价后金额可计算",
           abs(telemetry.usd_cost(1000, 1000) - 0.003) < 1e-9)
     del os.environ["NOTE_USD_PER_1K_INPUT"], os.environ["NOTE_USD_PER_1K_OUTPUT"]
-    try:
-        telemetry.log_event(lp, run_id="r1", stage="gate", post_id="p1",
-                            provider="x", model="m",
-                            api_key="sk-TEST-DUMMY-NOT-A-REAL-KEY-000000")
-        check("反例：疑似密钥被拒绝写入", False)
-    except ValueError:
-        check("反例：疑似密钥被拒绝写入", True)
+    # 2026-11-26：机制从"整条拒写"改为"脱敏后写入"——整条拒写会让审计链在
+    # 帖子谈到 API key 时出现空洞（best-of-N 的候选事件静默消失）。
+    secret_event = telemetry.log_event(lp, run_id="r1", stage="gate", post_id="p1",
+                                       provider="x", model="m",
+                                       api_key="sk-TEST-DUMMY-NOT-A-REAL-KEY-000000")
+    with open(lp, encoding="utf-8") as fh:
+        raw_log = fh.read()
+    check("疑似密钥被脱敏，而不是整条丢弃",
+          secret_event.get("_redacted") is True and "sk-TEST" not in str(secret_event))
+    check("反例：落盘文件不得出现密钥原文", "sk-TEST" not in raw_log)
     try:
         telemetry.log_event(lp, stage="gate", post_id="p")
         check("反例：缺必填字段被拒", False)
@@ -157,7 +159,8 @@ def main():
 
     # ---------------- gate ----------------
     print("\n=== 闸门强化 ===")
-    check("无 URL 拒绝", gate_mod.gate("A" * 50, "123").url_valid is False)
+    # 2026-11-28 起 grounding fail-closed：gate 调用必须带 context_text。
+    check("无 URL 拒绝", gate_mod.gate("A" * 50, "123", context_text="A" * 50).url_valid is False)
     check("反例：明确辱骂措辞被 tone gate 拒绝",
           not gate_mod.screen_tone("The author is an idiot. https://example.com").ok)
     neutral = gate_mod.screen_tone("According to the archive, the photo dates to 2019. https://example.com")
@@ -168,16 +171,48 @@ def main():
     with mock.patch.object(gate_mod, "_probe", return_value=200), \
          mock.patch.object(gate_mod, "evaluate_claim_opinion", return_value=0.9):
         g = gate_mod.gate("A factual correction. https://example.com", "123",
-                          min_claim_score=0.5)
+                          min_claim_score=0.5, context_text="A factual correction.")
     check("URL 200 + 高分 note 通过闸门", g.passed, g.reason)
     check("闸门记录 URL 明细与评估可用性",
           len(g.url_detail) == 1 and g.evaluation_available is True)
 
     with mock.patch.object(gate_mod, "_probe", return_value=404), \
          mock.patch.object(gate_mod, "evaluate_claim_opinion", return_value=0.9):
-        g = gate_mod.gate("A factual correction. https://example.com", "123")
+        g = gate_mod.gate("A factual correction. https://example.com", "123",
+                          context_text="A factual correction.")
     check("反例：非 200 URL 被拒且不会走到 evaluate_note",
           not g.passed and g.url_valid is False)
+
+    # ---- coverage-first：软目标 + 硬底线（2026-11-28） ----
+    ctx_text = "The archive shows the photo dates to 2019."
+    note_txt = "The photo dates to 2019. https://example.com"
+    with mock.patch.object(gate_mod, "_probe", return_value=200), \
+         mock.patch.object(gate_mod, "evaluate_claim_opinion", return_value=-2.0):
+        g = gate_mod.gate(note_txt, "123", min_claim_score=-1.5, context_text=ctx_text)
+    check("低于软目标(-1.5)高于硬底线(-2.5)不再跳过，标记 below_target",
+          g.passed and g.below_target is True, g.reason)
+    with mock.patch.object(gate_mod, "_probe", return_value=200), \
+         mock.patch.object(gate_mod, "evaluate_claim_opinion", return_value=-3.5):
+        g = gate_mod.gate(note_txt, "123", min_claim_score=-1.5, context_text=ctx_text)
+    check("反例：低于硬底线(-2.5)的明确差 note 仍被拒", not g.passed and "hard floor" in g.reason)
+    with mock.patch.object(gate_mod, "_probe", return_value=200), \
+         mock.patch.object(gate_mod, "evaluate_claim_opinion", return_value=0.9):
+        g = gate_mod.gate(note_txt, "123", min_claim_score=-1.5, context_text=ctx_text)
+    check("高于软目标的 note 正常通过且 below_target=False",
+          g.passed and g.below_target is False)
+    g = gate_mod.gate(note_txt, "123", context_text=None)
+    check("反例：无上下文 grounding fail-closed 拒绝",
+          not g.passed and "fail-closed" in g.reason)
+
+    # ---- admission URL 口径：只认 200 ----
+    with mock.patch.object(gate_mod, "_probe", return_value=405):
+        ok_adm, _ = gate_mod.verify_urls("see https://example.com/a", mode="admission")
+        ok_live, _ = gate_mod.verify_urls("see https://example.com/a", mode="live")
+    check("反例：405 拒 bot 页面在 admission 口径被拒", not ok_adm)
+    check("live 口径仍容忍拒 bot 页面（不丢真实来源）", ok_live)
+    with mock.patch.object(gate_mod, "_probe", return_value=200):
+        ok_adm2, _ = gate_mod.verify_urls("see https://example.com/a", mode="admission")
+    check("admission 口径 200 通过", ok_adm2)
 
     with mock.patch.object(gate_mod, "_probe", return_value=200), \
          mock.patch.object(gate_mod, "run_xurl", side_effect=RuntimeError("api down")):
@@ -217,7 +252,7 @@ def main():
              SimpleNamespace(note_text="candidate B https://example.com")]
     scores = iter([0.42, 0.88])
 
-    def fake_gate(text, post_id, min_claim_score=0.5):
+    def fake_gate(text, post_id, min_claim_score=0.5, context_text=None, mode=None):
         return gate_mod.GateResult(True, "passed", claim_opinion_score=next(scores),
                                   url_valid=True, char_count=20)
 
@@ -246,6 +281,39 @@ def main():
                             dry_run=False, test_mode=True, ctx=wctx)
     check("提交失败时释放配额预留（不吞掉名额）",
           outcome[0] == "error" and "p1" not in st.reserved, f"reserved={st.reserved}")
+
+    # attempted: refused/gated posts excluded from future feeds without
+    # contaminating the submitted-only idempotency set.
+    at = quota.QuotaState()
+    check("mark_attempted 新增拒答 post", quota.mark_attempted(at, "refused-1") is True)
+    check("mark_attempted 幂等（重复不新增）", quota.mark_attempted(at, "refused-1") is False)
+    check("attempted 不污染 seen（拒答≠已提交）", "refused-1" not in at.seen)
+    check("attempted 后仍可提交该 post（幂等语义不变）",
+          quota.can_submit(at, "refused-1")[0] is True)
+    quota.mark_attempted(at, "refused-2")
+    apath = os.path.join(tmp, "attempted_state.json")
+    quota.save(at, apath)
+    check("attempted 状态往返一致", "refused-1" in quota.load(apath).attempted)
+    quota.prune(quota.load(apath), today="2026-12-01", keep_days=1)
+    check("prune 不清除 attempted（难帖不回流 Top-K）",
+          "refused-1" in quota.load(apath).attempted)
+
+    # malformed model JSON must degrade to error, not crash the run.
+    from datetime import datetime as _dt
+
+    from data_models import Post as _Post
+    from data_models import PostWithContext as _PWC
+    from note_writer import write_note as _wn
+    _wp = _PWC(post=_Post(post_id="j1", author_id="a",
+                          created_at=_dt.now(UTC), text="t", media=[]))
+    for _payload, _label in (({}, "missing decision"),
+                             ({"decision": "WRITE NOTE", "misleading_tags": []}, "no tags"),
+                             ({"decision": "WRITE NOTE",
+                               "misleading_tags": ["factual_error"]}, "no note_text")):
+        with mock.patch.object(_wn, "get_grok_search_json_response", return_value=_payload):
+            _r = _wn.research_post_and_write_note(_wp)
+        check(f"畸形 JSON 降级为 error：{_label}",
+              bool(_r.error) and _r.note is None and _r.refusal is None)
 
     print(f"\nPASS={len(PASS)}  FAIL={len(FAIL)}")
     if FAIL:

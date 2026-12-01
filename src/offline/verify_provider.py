@@ -101,7 +101,7 @@ def main():
         try:
             lu.get_grok_search_json_response("p", SCHEMA)
             failed = False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - 验收脚本：验证非法输入被拒绝，捕获任意异常
             failed = "Unknown LLM_PROVIDER" in str(e)
         check("未知 provider 立即报错", failed)
         check("未知 provider 不发任何网络请求", post.call_count == 0)
@@ -113,7 +113,7 @@ def main():
     try:
         lu._parse_json_object("I cannot help with that.")
         bad_rejected = False
-    except Exception:
+    except Exception:  # noqa: BLE001 - 验收脚本：验证网络失败被兜底
         bad_rejected = True
     check("非 JSON 输出必须抛错", bad_rejected)
 
@@ -130,7 +130,7 @@ def main():
         try:
             lu._make_deepseek_request({"model": "m", "messages": []})
             exhausted = False
-        except Exception:
+        except Exception:  # noqa: BLE001 - 验收脚本：验证重试失败被兜底
             exhausted = True
     check("DeepSeek 持续 5xx 最终失败", exhausted)
     check("DeepSeek 重试不超上限", post.call_count == lu._MAX_RETRIES + 1,

@@ -1,16 +1,16 @@
 import json
-from typing import Any, Dict
-
-from .xurl_util import run_xurl
+from typing import Any
 
 from data_models import ProposedMisleadingNote
+
+from .xurl_util import run_xurl
 
 
 def submit_note(
     note: ProposedMisleadingNote,
     test_mode: bool = True,
     verbose_if_failed: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Submit a note to the Community Notes API. For more details, see:
     https://docs.x.com/x-api/community-notes/introduction

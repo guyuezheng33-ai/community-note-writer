@@ -11,16 +11,15 @@
 注意：所有字段从真实 TSV 表头读取，见 _design/evidence/verified-facts.md
 """
 import csv
-import io
 import json
 import os
 import re
-import sys
-import zipfile
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 csv.field_size_limit(10**7)
+
+from offline.ingest import iter_tsv as _ingest_iter_tsv
 
 BASE = "D:/桌面/Writing Agents for Community Notes/"
 OUT = os.path.join(os.path.dirname(__file__), "..", "..", "data", "signals.json")
@@ -29,8 +28,8 @@ M = "MISINFORMED_OR_POTENTIALLY_MISLEADING"
 NM = "NOT_MISLEADING"
 CRH = "CURRENTLY_RATED_HELPFUL"
 
-URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.I)
-DOMAIN_RE = re.compile(r"^(?:https?://)?(?:www\.)?([^/:?#]+)", re.I)
+URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
+DOMAIN_RE = re.compile(r"^(?:https?://)?(?:www\.)?([^/:?#]+)", re.IGNORECASE)
 
 # 已确认的误导标签字段（真实表头）
 MISLEADING_TAG_COLS = [
@@ -45,13 +44,8 @@ def log(msg):
 
 
 def iter_tsv(zname):
-    with zipfile.ZipFile(BASE + zname) as zf:
-        name = zf.namelist()[0]
-        with zf.open(name) as fh:
-            reader = csv.reader(io.TextIOWrapper(fh, encoding="utf-8", errors="replace"), delimiter="\t")
-            header = next(reader)
-            for row in reader:
-                yield header, row
+    # 统一走 offline.ingest（同一份官方 zip，yield header,row 语义不变）。
+    yield from _ingest_iter_tsv(BASE + zname)
 
 
 def domain(url):
@@ -63,7 +57,7 @@ def normalize_url(url):
     """规范化协议头为小写，剔除 HTML 转义尾巴。历史数据里有 'Https://' 这类写法。"""
     if not url:
         return url
-    return re.sub(r"^https?://", lambda m: m.group(0).lower(), url, flags=re.I).replace("&amp;", "&")
+    return re.sub(r"^https?://", lambda m: m.group(0).lower(), url, flags=re.IGNORECASE).replace("&amp;", "&")
 
 
 def main():
@@ -152,7 +146,7 @@ def main():
         topic_priors[key] = {"crh": c, "total": n, "rate": round(c / n, 4)}
 
     # S3 写法特征：CRH vs 非CRH 的长度、URL数、hedge 词
-    HEDGE = re.compile(r"\b(appears?|seems?|suggests?|may|might|could|reportedly|allegedly|according to)\b", re.I)
+    HEDGE = re.compile(r"\b(appears?|seems?|suggests?|may|might|could|reportedly|allegedly|according to)\b", re.IGNORECASE)
     style = {"crh": defaultdict(list), "non_crh": defaultdict(list)}
     for nid, text in note_text.items():
         if nid not in note_crh:
@@ -202,7 +196,7 @@ def main():
 
     result = {
         "meta": {
-            "built_at": datetime.now(timezone.utc).isoformat(),
+            "built_at": datetime.now(UTC).isoformat(),
             "source": "public Community Notes dataset",
             "note_count": len(note_text),
             "crh_m_count": crh_count,

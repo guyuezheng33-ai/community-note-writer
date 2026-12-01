@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from data_models import Post, PostWithContext  # noqa: E402
-from main import _rank_posts, selection_score  # noqa: E402
+from data_models import Post, PostWithContext
+from main import _rank_posts, selection_score
 
 PASS = 0
 FAIL = 0

@@ -11,12 +11,12 @@ NOT wired into the automated pipeline:
 It exists as a manual operator tool for genuinely invalid submissions (e.g. a
 note that accidentally contains personal data), never as a metric optimiser.
 """
-from typing import Any, Dict
+from typing import Any
 
 from cnapi.xurl_util import run_xurl
 
 
-def delete_note(note_id: str, dry_run: bool = True) -> Dict[str, Any]:
+def delete_note(note_id: str, dry_run: bool = True) -> dict[str, Any]:
     if not note_id:
         raise ValueError("note_id is required")
     if dry_run:

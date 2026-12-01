@@ -50,7 +50,7 @@ def main():
         try:
             lu._make_request(payload)
             failed = False
-        except Exception:
+        except Exception:  # noqa: BLE001 - 验收脚本：验证 400 立即失败
             failed = True
     check("400 客户端错误立即失败", failed, f"calls={post.call_count}")
     check("400 不重试", post.call_count == 1, f"calls={post.call_count}")
@@ -69,7 +69,7 @@ def main():
         try:
             lu._make_request(payload)
             failed = False
-        except Exception:
+        except Exception:  # noqa: BLE001 - 验收脚本：验证持续 503 最终失败
             failed = True
     check("持续 503 最终失败", failed, f"calls={post.call_count}")
     check("重试次数不超上限", post.call_count == lu._MAX_RETRIES + 1,

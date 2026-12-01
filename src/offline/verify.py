@@ -3,14 +3,13 @@
 纪律：每条测试有明确的通过/失败条件，程序可拒绝。不复用之前的结果。
 运行：PYTHONPATH=src python src/offline/verify.py
 """
-import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from note_writer.gate import count_chars, gate  # noqa: E402
-from note_writer.signals import get_signals  # noqa: E402
+from note_writer.gate import count_chars, gate
+from note_writer.signals import get_signals
 
 PASS, FAIL = [], []
 
@@ -46,12 +45,13 @@ def main():
     print("\n=== L4 闸门验收 ===")
     g_empty = gate("", "123")
     check("空文本被拒绝", not g_empty.passed, g_empty.reason)
-    g_no_url = gate("A" * 100, "123")
+    g_no_url = gate("A" * 100, "123", context_text="A" * 100)
     check("无 URL 被拒绝", not g_no_url.passed and g_no_url.url_valid is False, g_no_url.reason)
     g_long = gate("A" * 300 + " https://example.com", "123")
     check("超 280 字符被拒绝", not g_long.passed, g_long.reason)
     # URL 校验：不可达域名应被拒绝（真实网络请求）
-    g_bad = gate("Claim here. https://this-domain-does-not-exist-xyzzy12345.invalid/x", "123")
+    g_bad = gate("Claim here. https://this-domain-does-not-exist-xyzzy12345.invalid/x", "123",
+                 context_text="Claim here.")
     check("死链被拒绝", not g_bad.passed, g_bad.reason)
 
     print("\n=== L0-ratings 信号验收（本轮新增） ===")
@@ -75,7 +75,7 @@ def main():
           f"unbiased={s7.get('helpfulUnbiasedLanguage')} addresses={s7.get('helpfulAddressesClaim')}")
 
     print("\n=== L3 ratings 约束注入 ===")
-    from note_writer.write_note import _rating_constraints, _get_prompt_for_note_writing  # noqa: E402
+    from note_writer.write_note import _get_prompt_for_note_writing, _rating_constraints
     rules = _rating_constraints()
     check("写作提示含 ratings 派生的可执行约束", len(rules) > 50 and "neutral" in rules.lower(),
           f"rules_chars={len(rules)}")

@@ -1,10 +1,14 @@
-"""LLM 调用层：支持 xAI（正式）、DeepSeek（离线）与 Qwen 千问（联网/离线两用）三个 provider。
+"""LLM 调用层：xAI（正式）、DeepSeek（离线）、Qwen 千问、openweight（双档 bonus）四个 provider。
 
 设计原则：
 - xAI 路径保持 starter/既有验收完全不变（verify_retry.py 依赖 _make_request 的行为）。
 - DeepSeek 走 OpenAI 兼容 chat/completions，用于在没有 Grok credits 时验证流水线。
 - Qwen 走百炼 OpenAI 兼容端点：QWEN_OFFLINE=false（默认）用 qwen-plus + enable_search
   联网；QWEN_OFFLINE=true 或 open-weight 档（a3b/27b 等）强制离线，禁止编造 URL。
+- openweight（2026-11-28 新增）：专用 provider，走任何 OpenAI 兼容端点（默认 SiliconFlow），
+  默认模型 Qwen3-30B-A3B（总 30.53B / 激活 3.3B），同时满足官方 ≤50B active 与
+  ≤50B total 两档 bonus。模型本身无内置联网，来源由管线外接检索层注入；模型只被允许
+  复用注入的 URL，禁止编造。尺寸声明见 note_writer/model_size.py，code audit 可核。
 - 无联网工具时系统提示明确禁止编造 URL 和假装搜索；无法核实时返回 NOT ENOUGH EVIDENCE。
   这是能力降级，不是放宽判据。
 - 任何 provider 的瞬时失败（429 / 5xx / 网络抖动）都有有界指数退避重试。
@@ -52,6 +56,14 @@ _QWEN_URL = os.getenv(
 # 否则模型会"以为自己搜过"而编造来源。
 _QWEN_OFFLINE_MODELS = ("a3b", "-27b", "-32b", "-14b", "-8b", "-4b")
 
+# openweight 双档 bonus 支线：OpenAI 兼容端点（默认百炼北京兼容端点），默认
+# qwen3.8-27b（27B Dense，实测 HTTP 200 且能产出 note；35b-a3b 激活仅 3B 实测 100% 拒答）。
+# 端点/模型/尺寸都走 env，声明与证据在 note_writer/model_size.py。
+_OPENWEIGHT_URL = os.getenv(
+    "OPENWEIGHT_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+)
+_OPENWEIGHT_MODEL = os.getenv("OPENWEIGHT_MODEL", "qwen3.8-27b")
+
 
 def _qwen_is_offline(model: str, explicit: str | None = None) -> bool:
     """决定千问是否按离线处理：显式 env 优先，其次按模型名识别 open-weight 档。"""
@@ -70,8 +82,8 @@ HARD CONSTRAINTS (do not violate):
   If a URL appears in the Post description (suggested source links), you may
   reuse it verbatim; otherwise you must not invent one.
 - Do not claim you verified, opened, or searched anything.
-- If you cannot write a correction that is both verifiable from well-established
-  knowledge AND accompanied by a real URL present in the Post description,
+- If you cannot write a correction that is supported by the source material in
+  the Post description AND accompanied by a real URL from that material,
   set decision to "NOT ENOUGH EVIDENCE" and leave misleading_tags empty.
 - Output ONE valid JSON object only. No markdown fences, no prose outside JSON.
 """
@@ -93,7 +105,7 @@ def _make_request(payload: dict) -> str:
             response = requests.post(responses_url, headers=headers, json=payload, timeout=300)
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
-                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
             time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
             continue
         if response.status_code == 200:
@@ -109,11 +121,11 @@ def _make_request(payload: dict) -> str:
                 if block.get("type") == "output_text"
             )
         if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
-            raise Exception(f"Error making request: {response.status_code} {response.text}")
+            raise Exception(f"Error making request: {response.status_code} {response.text}")  # noqa: TRY002 - HTTP 非 200，沿用通用异常契约
         retry_after = response.headers.get("Retry-After")
         delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
         time.sleep(min(delay, 60))
-    raise Exception("Request failed after retries")
+    raise Exception("Request failed after retries")  # noqa: TRY002 - 重试耗尽，沿用通用异常契约
 
 
 def _make_deepseek_request(payload: dict) -> str:
@@ -130,7 +142,7 @@ def _make_deepseek_request(payload: dict) -> str:
             response = requests.post(_DEEPSEEK_URL, headers=headers, json=payload, timeout=300)
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
-                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
             time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
             continue
         if response.status_code == 200:
@@ -139,13 +151,13 @@ def _make_deepseek_request(payload: dict) -> str:
             try:
                 return data["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError) as e:
-                raise Exception(f"Unexpected DeepSeek response shape: {str(data)[:300]}") from e
+                raise Exception(f"Unexpected DeepSeek response shape: {str(data)[:300]}") from e  # noqa: TRY002 - 响应结构异常，沿用通用异常契约
         if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
-            raise Exception(f"Error making request: {response.status_code} {response.text}")
+            raise Exception(f"Error making request: {response.status_code} {response.text}")  # noqa: TRY002 - HTTP 非 200，沿用通用异常契约
         retry_after = response.headers.get("Retry-After")
         delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
         time.sleep(min(delay, 60))
-    raise Exception("Request failed after retries")
+    raise Exception("Request failed after retries")  # noqa: TRY002 - 重试耗尽，沿用通用异常契约
 
 
 def _make_qwen_request(payload: dict) -> str:
@@ -162,7 +174,7 @@ def _make_qwen_request(payload: dict) -> str:
             response = requests.post(_QWEN_URL, headers=headers, json=payload, timeout=300)
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
-                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
             time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
             continue
         if response.status_code == 200:
@@ -171,13 +183,13 @@ def _make_qwen_request(payload: dict) -> str:
             try:
                 return data["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError) as e:
-                raise Exception(f"Unexpected Qwen response shape: {str(data)[:300]}") from e
+                raise Exception(f"Unexpected Qwen response shape: {str(data)[:300]}") from e  # noqa: TRY002 - 响应结构异常，沿用通用异常契约
         if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
-            raise Exception(f"Error making request: {response.status_code} {response.text}")
+            raise Exception(f"Error making request: {response.status_code} {response.text}")  # noqa: TRY002 - HTTP 非 200，沿用通用异常契约
         retry_after = response.headers.get("Retry-After")
         delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
         time.sleep(min(delay, 60))
-    raise Exception("Request failed after retries")
+    raise Exception("Request failed after retries")  # noqa: TRY002 - 重试耗尽，沿用通用异常契约
 
 
 _QWEN_ONLINE_NOTE = """=== QWEN ONLINE MODE ===
@@ -202,13 +214,13 @@ HARD CONSTRAINTS:
 def _parse_json_object(raw: str) -> dict:
     """从可能带 markdown fence 的文本里解析出唯一的 JSON 对象。"""
     text = (raw or "").strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
-        raise Exception(f"Model did not return a JSON object: {text[:300]}")
+        raise Exception(f"Model did not return a JSON object: {text[:300]}")  # noqa: TRY002 - 模型未返回 JSON，沿用通用异常契约
     parsed = json.loads(text[start : end + 1])
     if not isinstance(parsed, dict):
-        raise Exception("Model returned JSON that is not an object")
+        raise TypeError("Model returned JSON that is not an object")
     return parsed
 
 
@@ -228,6 +240,46 @@ is therefore REPLACED by these rules:
    direct correction, M-class only, no opinion/speculation) unchanged.
 This is a pipeline dry-run: a refusal is a CORRECT and preferred outcome here.
 === END OVERRIDE ===
+
+"""
+
+# openweight 专用 override：来源已由外接检索层（DDG）注入真实权威 URL，
+# 因此不再使用上面"refusal is preferred"的纯离线口径。硬约束（只用注入 URL、
+# 不编造、不假装搜索、grounding 数字须有据）全部保留，gate 判据零改动；
+# 仅去掉引导拒答的措辞，让模型在来源确实支持纠错时正常产出 note。
+_OPENWEIGHT_OVERRIDE = """=== SOURCES PROVIDED (highest priority; read before the task below) ===
+Real web sources have been pre-fetched for you and are listed in the Post
+description under "Source links suggested by note requesters". Use them as your
+citations. HARD CONSTRAINTS:
+1. Do NOT claim you searched X or the web yourself — the sources were provided.
+2. You may ONLY reuse URLs literally present in that section, verbatim.
+   If it is absent or empty, return decision = "NOT ENOUGH EVIDENCE".
+3. Never invent a URL, source name, date, quotation, or number not supported by
+   the provided sources. Every number in the note must either appear verbatim in
+   the provided source text or immediately follow an attribution
+   ("According to X, ..."). Only state facts the provided sources actually support.
+4. If the provided sources support a concrete correction to the post's specific
+   claim, WRITE THE NOTE (this is a submission run, not a refusal-only dry-run).
+   The note MUST contain a SPECIFIC, FACT-BEARING verdict on the post's claim:
+   name what is wrong and state the correct fact concretely — "X is not Y;
+   according to <source>, it is Z." A vague "The claim is inaccurate/false"
+   with no concrete contrast is NOT enough and scores poorly. Never write a
+   bare neutral "According to X, ..." paraphrase with no verdict. You MAY open
+   with an attribution as long as the concrete verdict is in the note, e.g.
+   "According to Snopes, the city shown is not in Los Angeles but SubTropolis
+   in Kansas City."
+   State what the fact IS, not merely that the claim is unsupported: write
+   "X is not Y; it is Z", never "The claim is not supported/inaccurate" with
+   only a neutral paraphrase after it. Evaluator data: notes with a concrete
+   not-X-but-Y contrast score HIGH far more often than bare negations.
+   Use only facts traceable to those sources; attribute each factual sentence
+   ("According to X, ...") and put the supporting URL directly after the sentence
+   it supports.
+   Return "NOT ENOUGH EVIDENCE" only when no source supports a concrete correction,
+   and "NO NOTE NEEDED" only when the post is opinion/satire with no checkable claim.
+5. Keep every other writing rule (<=280 chars excluding URLs, neutral tone,
+   direct correction, M-class only, no opinion/speculation) unchanged.
+=== END SOURCES PROVIDED ===
 
 """
 
@@ -281,25 +333,154 @@ def _qwen_json_response(prompt: str, schema: dict) -> dict:
     return _parse_json_object(_make_qwen_request(payload))
 
 
+def _make_openweight_request(payload: dict) -> str:
+    """调用 OpenAI 兼容端点（默认 SiliconFlow）并返回 message content。
+
+    与 _make_qwen_request 相同的重试策略；端点/鉴权头独立读取 env。
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {os.getenv('OPENWEIGHT_API_KEY', '')}",
+    }
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            response = requests.post(_OPENWEIGHT_URL, headers=headers, json=payload, timeout=300)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == _MAX_RETRIES:
+                raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
+            time.sleep(min(_BASE_DELAY * (2 ** attempt), 60))
+            continue
+        if response.status_code == 200:
+            data = response.json()
+            _record_usage(data)
+            try:
+                return data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError) as e:
+                raise Exception(f"Unexpected openweight response shape: {str(data)[:300]}") from e  # noqa: TRY002 - 响应结构异常，沿用通用异常契约
+        if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
+            raise Exception(f"Error making request: {response.status_code} {response.text}")  # noqa: TRY002 - HTTP 非 200，沿用通用异常契约
+        retry_after = response.headers.get("Retry-After")
+        delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
+        time.sleep(min(delay, 60))
+    raise Exception("Request failed after retries")  # noqa: TRY002 - 重试耗尽，沿用通用异常契约
+
+
+# best-of-N 候选多样化：同温度重复采样会让一批候选一起失败。只改变采样温度
+# 和纠错切入点，不放宽任何 gate 阈值、不改变 JSON 契约、不追加联网能力。
+_OW_TEMPERATURES = (0.2, 0.5, 0.8)
+_OW_FOCUS = (
+    (
+        "FOCUS: state specifically what is wrong with the post's central claim "
+        "and the correct fact — not X but Y — from the sources."
+    ),
+    (
+        "FOCUS: state specifically which part of the post's claim is incomplete "
+        "or misleading and give the concrete correct fact from the sources."
+    ),
+    (
+        "FOCUS: state specifically how the figures or media in the post are "
+        "misattributed and give the correct attribution from the sources."
+    ),
+)
+
+
+def _openweight_json_response(prompt: str, schema: dict, candidate_index: int = 0) -> dict:
+    """openweight 双档 bonus 路径：离线降级 + 外接检索注入的 URL 才可用。
+
+    模型本身无内置联网；来源 URL 由 research 层注入到 prompt（Post description 的
+    suggested source links 段）。这里复用离线 override，禁止模型自行编造 URL 或
+    假装搜索。尺寸合规声明见 model_size.py，code audit 可核。
+    """
+    focus = _OW_FOCUS[candidate_index % len(_OW_FOCUS)]
+    payload = {
+        "model": _OPENWEIGHT_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": _DEEPSEEK_SYSTEM
+                + "\nRequired JSON schema (informative, not enforced by the API):\n"
+                + json.dumps(schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": focus + "\n" + _OPENWEIGHT_OVERRIDE + prompt},
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1400,
+        "temperature": _OW_TEMPERATURES[candidate_index % len(_OW_TEMPERATURES)],
+    }
+    return _parse_json_object(_make_openweight_request(payload))
+
+
+# 2026-12-01 脚本自检兜底：参考"多文档资料融合核验助手"的 verify.py 方法论——
+# 正确率瓶颈在输出格式合规，不在事实抽取。真实 evaluator 回执显示 3 条以
+# "not supported / inaccurate" 空泛否定开头的 note 全部拿 Medium（0/3 High），
+# 但它们都含具体事实。这里在生成后做确定性检测，命中则定向重写一次，只替换
+# note_text；不改 decision/tags、不改 JSON schema、不碰 gate 任何判据。
+_VAGUE_REWRITE_FEEDBACK = """=== SELF-CHECK: CONCRETE CORRECTION REQUIRED ===
+A deterministic check rejected your previous draft: it opens with a bare
+negation ("not supported", "inaccurate", "unsupported", "misleading") without
+stating the concrete correction. Such notes score poorly.
+
+Your previous draft (do NOT simply repeat it):
+{prev}
+
+Rewrite it using ONLY the sources already provided above:
+1. State what the fact IS: "X is not Y; according to <source>, it is Z."
+   Keep the same URLs and the same facts — do NOT add, remove or invent any
+   fact, number, or URL.
+2. Keep <=280 characters excluding URLs, neutral tone, M-class only.
+3. Return the same JSON schema (decision / note_text / misleading_tags).
+=== END SELF-CHECK ===
+"""
+
+
+def openweight_rewrite_vague_note(prompt: str, schema: dict, prev_note: str) -> dict:
+    """openweight 专用：把空泛否定 note 定向重写一次（低温、复用已注入来源）。
+
+    只供 write_note 的自检兜底调用；其他 provider 不经过此函数。重写仍受同一
+    离线 override 约束（只能用注入 URL、不编造），gate 判据零改动。
+    """
+    feedback = _VAGUE_REWRITE_FEEDBACK.format(prev=(prev_note or "")[:500])
+    payload = {
+        "model": _OPENWEIGHT_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": _DEEPSEEK_SYSTEM
+                + "\nRequired JSON schema (informative, not enforced by the API):\n"
+                + json.dumps(schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": feedback + "\n" + _OPENWEIGHT_OVERRIDE + prompt},
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1400,
+        "temperature": 0.2,
+    }
+    return _parse_json_object(_make_openweight_request(payload))
+
+
 def get_grok_search_json_response(
     prompt: str,
     schema: dict,
     model: str = "grok-4.3",
+    candidate_index: int = 0,
 ) -> dict:
     """返回符合 schema 的 dict。
 
     LLM_PROVIDER=xai（默认）：一次调用让 Grok 搜索 web/X 并以严格 JSON schema 作答。
     LLM_PROVIDER=deepseek：离线 dry-run 路径，无联网工具，禁止编造来源。
     LLM_PROVIDER=qwen：百炼联网档（qwen-plus）或 open-weight 档（强制离线）。
+    LLM_PROVIDER=openweight：双档 bonus 支线，OpenAI 兼容端点 + 离线降级 + 外接检索注入。
     """
     provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
     if provider == "deepseek":
         return _deepseek_json_response(prompt, schema)
     if provider == "qwen":
         return _qwen_json_response(prompt, schema)
+    if provider == "openweight":
+        return _openweight_json_response(prompt, schema, candidate_index=candidate_index)
     if provider != "xai":
-        raise Exception(
-            f"Unknown LLM_PROVIDER={provider!r}; expected 'xai', 'deepseek' or 'qwen'"
+        raise Exception(  # noqa: TRY002 - provider 非法值，沿用通用异常契约
+            f"Unknown LLM_PROVIDER={provider!r}; expected 'xai', 'deepseek', 'qwen' or 'openweight'"
         )
 
     payload = {

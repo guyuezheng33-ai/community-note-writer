@@ -5,7 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import check_admission as ca  # noqa: E402
+import check_admission as ca
 
 PASS, FAIL = [], []
 
@@ -62,6 +62,28 @@ def main():
     # 空列表
     ok, txt = run([])
     check("空注记列表优雅提示", ok is False and "没有 test_mode" in txt)
+
+    # ---- admission URL 口径：官方逐链接查 HTTP 200，只认 200 ----
+    from unittest import mock
+
+    from note_writer import gate as gate_mod
+    old_retries = os.environ.get("URL_CHECK_RETRIES")
+    os.environ["URL_CHECK_RETRIES"] = "0"
+    try:
+        for status, should_pass in ((200, True), (401, False), (403, False),
+                                    (405, False), (429, False), (404, False)):
+            with mock.patch.object(gate_mod, "_probe", return_value=status):
+                ok, _ = gate_mod.verify_urls("see https://example.com/a", mode="admission")
+            check(f"admission URL {status} {'通过' if should_pass else '被拒'}",
+                  ok is should_pass)
+        with mock.patch.object(gate_mod, "_probe", return_value=405):
+            ok_live, _ = gate_mod.verify_urls("see https://example.com/a", mode="live")
+        check("live 口径 405 仍容忍（与 admission 区分）", ok_live is True)
+    finally:
+        if old_retries is None:
+            os.environ.pop("URL_CHECK_RETRIES", None)
+        else:
+            os.environ["URL_CHECK_RETRIES"] = old_retries
 
     print(f"\nPASS={len(PASS)}  FAIL={len(FAIL)}")
     if FAIL:

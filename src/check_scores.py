@@ -14,14 +14,14 @@ import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from typing import Dict, List
 
-from cnapi.xurl_util import run_xurl
 import dotenv
 
+from cnapi.xurl_util import run_xurl
 
-def get_all_test_notes_written() -> List[Dict]:
-    notes: List[Dict] = []
+
+def get_all_test_notes_written() -> list[dict]:
+    notes: list[dict] = []
     pagination_token = None
     while True:
         path = (
@@ -39,13 +39,13 @@ def get_all_test_notes_written() -> List[Dict]:
             return notes
 
 
-def _evaluation_outcomes(note: Dict) -> List[Dict]:
+def _evaluation_outcomes(note: dict) -> list[dict]:
     return (note.get("test_result") or {}).get("evaluation_outcome") or []
 
 
-def print_report(notes: List[Dict]) -> None:
+def print_report(notes: list[dict]) -> None:
     print(f"{len(notes)} test-mode notes written\n")
-    buckets: Dict[str, Counter] = defaultdict(Counter)
+    buckets: dict[str, Counter] = defaultdict(Counter)
     for note in notes:
         info = note.get("info") or {}
         print(f"Note {note.get('id')}  post {info.get('post_id')}  status {note.get('status')}")
