@@ -1,14 +1,22 @@
 # Secrets
 .env
+.env.local
 
 # Runtime machine state (quota counter, idempotency set, cost audit log)
 data/ops/
+
+# Local caches rebuildable from the official zips (100+ MB; never publish)
+data/cache/
+
+# Raw competition data is downloaded by the user, not vendored
+*.zip
 
 # Python / uv
 .venv/
 __pycache__/
 *.pyc
 .ruff_cache/
+.pytest_cache/
 
 # OS
 .DS_Store

@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 import dotenv
+
 from check_scores import get_all_test_notes_written
 from ops.admission import compute, format_report, submission_budget
 

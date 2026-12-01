@@ -39,8 +39,8 @@ def domain_rate(url):
         return None
     from urllib.parse import urlparse
     try:
-        d = urlparse(url).netloc.lower().lstrip("www.")
-    except Exception:
+        d = urlparse(url).netloc.lower().removeprefix("www.")
+    except Exception:  # noqa: BLE001 - 域名解析外围兜底，异常返回 None
         return None
     entry = signals.get("S1_domain_whitelist", {}).get(d)
     return entry["smoothed_rate"] if entry else None

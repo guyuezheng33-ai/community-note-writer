@@ -27,10 +27,10 @@ class Completed:
 
 
 def main():
-    import cnapi.xurl_util as xu
-
     # 1) 当前 .env 配置下解析到真实存在的 exe
     from dotenv import load_dotenv
+
+    import cnapi.xurl_util as xu
     load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))), ".env"))
     resolved = xu.resolve_xurl()

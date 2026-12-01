@@ -15,14 +15,14 @@
 字段来自本轮核实的真实表头（35 列）。
 """
 import csv
-import io
 import json
 import os
-import zipfile
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 csv.field_size_limit(10**7)
+
+from offline.ingest import iter_tsv as _ingest_iter_tsv
 
 BASE = "D:/桌面/Writing Agents for Community Notes/"
 OUT = os.path.join(os.path.dirname(__file__), "..", "..", "data", "rating_signals.json")
@@ -48,15 +48,8 @@ def log(msg):
 
 
 def iter_tsv(zname):
-    with zipfile.ZipFile(BASE + zname) as zf:
-        name = zf.namelist()[0]
-        with zf.open(name) as fh:
-            reader = csv.reader(
-                io.TextIOWrapper(fh, encoding="utf-8", errors="replace"), delimiter="\t"
-            )
-            header = next(reader)
-            for row in reader:
-                yield header, row
+    # 统一走 offline.ingest（同一份官方 zip，yield header,row 语义不变）。
+    yield from _ingest_iter_tsv(BASE + zname)
 
 
 def describe(vals):
@@ -156,7 +149,7 @@ def main():
 
     result = {
         "meta": {
-            "built_at": datetime.now(timezone.utc).isoformat(),
+            "built_at": datetime.now(UTC).isoformat(),
             "shards_scanned": SHARDS,
             "notes_with_ratings": len(stats),
             "helpful_ratings": helpful_total,

@@ -1,0 +1,37 @@
+{
+  "generated_by": "src/offline/replay_coverage.py",
+  "cache": "D:\\桌面\\Writing Agents for Community Notes\\note-writer\\data\\cache\\holdout_samples.json",
+  "boundary": 1792962847523,
+  "holdout_n": 35855,
+  "calibration": "D:\\桌面\\Writing Agents for Community Notes\\note-writer\\data\\tables\\expected_crh_calibration.json",
+  "criterion": "对 K∈{100,500,1000}，new_crh >= old_crh 全部成立；任一下降即回退",
+  "offline_feature_mapping": "has_source=n_src>0；has_context/text_empty 离线不可得取 False",
+  "rows": [
+    {
+      "K": 100,
+      "old_crh": 29,
+      "new_crh": 32,
+      "delta": 3,
+      "feed_random_mean": 14.3,
+      "pass": true
+    },
+    {
+      "K": 500,
+      "old_crh": 147,
+      "new_crh": 154,
+      "delta": 7,
+      "feed_random_mean": 66.55,
+      "pass": true
+    },
+    {
+      "K": 1000,
+      "old_crh": 321,
+      "new_crh": 320,
+      "delta": -1,
+      "feed_random_mean": 134.65,
+      "pass": false
+    }
+  ],
+  "verdict_pass": false,
+  "note": "历史 holdout 真实 CRH 标签上的选贴 replay；非计分期实测。claim-floor 拦截率须 admission 期小流量实测，不在本 replay 范围。"
+}

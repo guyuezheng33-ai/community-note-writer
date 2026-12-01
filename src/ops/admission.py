@@ -23,8 +23,9 @@ Declared interpretation gaps (UNVERIFIED - do not present as fact):
     (conservative, matches the legacy check_admission.py).
 """
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any
 
 WINDOW = 50
 
@@ -52,9 +53,9 @@ ALL_HIGH = "ALL_HIGH"
 class NoteVector:
     """Evaluator buckets for one submitted test-mode note."""
 
-    claim: Optional[str] = None
-    url: Optional[str] = None
-    harassment: Optional[str] = None
+    claim: str | None = None
+    url: str | None = None
+    harassment: str | None = None
     has_evaluation: bool = False
 
     @classmethod
@@ -77,8 +78,8 @@ class Check:
 
 @dataclass
 class Report:
-    vectors: List[NoteVector]
-    checks: List[Check]
+    vectors: list[NoteVector]
+    checks: list[Check]
     denominator_mode: str
     window: int = WINDOW
 
@@ -94,7 +95,7 @@ class Report:
     def passed(self) -> bool:
         return self.n > 0 and all(c.passed for c in self.checks)
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "n": self.n,
             "pending": self.pending,
@@ -113,10 +114,10 @@ class Report:
         }
 
 
-def note_vector(note: Dict[str, Any]) -> NoteVector:
+def note_vector(note: dict[str, Any]) -> NoteVector:
     """Extract the three buckets from a notes_written item."""
     outcomes = (note.get("test_result") or {}).get("evaluation_outcome") or []
-    buckets: Dict[str, str] = {}
+    buckets: dict[str, str] = {}
     for outcome in outcomes:
         metric = EVAL_ALIASES.get(outcome.get("evaluator_type", ""))
         if metric and metric not in buckets:
@@ -130,12 +131,12 @@ def note_vector(note: Dict[str, Any]) -> NoteVector:
     )
 
 
-def _checks(vectors: Sequence[NoteVector], denominator_mode: str, window: int) -> List[Check]:
+def _checks(vectors: Sequence[NoteVector], denominator_mode: str, window: int) -> list[Check]:
     n = len(vectors)
     denom = n if denominator_mode == "observed" else window
     if denom <= 0:
         denom = 1
-    counts: Dict[str, Counter] = {}
+    counts: dict[str, Counter] = {}
     for metric in ("claim_opinion", "url_validity", "harassment_abuse"):
         counts[metric] = Counter(getattr(v, _field(metric)) for v in vectors)
     out = []
@@ -150,7 +151,7 @@ def _field(metric: str) -> str:
 
 
 def compute(
-    notes: Sequence[Dict[str, Any]],
+    notes: Sequence[dict[str, Any]],
     window: int = WINDOW,
     denominator_mode: str = "observed",
 ) -> Report:
@@ -185,7 +186,7 @@ def simulate_append(report: Report, additions: Sequence[NoteVector]) -> Report:
     return from_vectors(merged[: report.window], report.window, report.denominator_mode)
 
 
-def high_shortfall(report: Report, max_probe: Optional[int] = None) -> Optional[int]:
+def high_shortfall(report: Report, max_probe: int | None = None) -> int | None:
     """Minimum number of consecutive all-high notes needed to pass all four gates.
 
     Returns None if no k <= max_probe works. This is a planning aid, not a
@@ -201,7 +202,7 @@ def high_shortfall(report: Report, max_probe: Optional[int] = None) -> Optional[
     return None
 
 
-def submission_budget(report: Report, max_probe: Optional[int] = None) -> Dict[str, Any]:
+def submission_budget(report: Report, max_probe: int | None = None) -> dict[str, Any]:
     """Operator-facing summary: current state, gap, and what one more note buys."""
     conservative = from_vectors(report.vectors, report.window, "full_window")
     one_more = simulate_append(report, [NoteVector.all_high()])
@@ -219,8 +220,8 @@ def submission_budget(report: Report, max_probe: Optional[int] = None) -> Dict[s
 
 def format_report(report: Report) -> str:
     lines = [
-        f"=== Admission window: last {report.n} of {report.window} notes "
-        f"(denominator={report.denominator_mode}; pending={report.pending}) ===",
+        (f"=== Admission window: last {report.n} of {report.window} notes "
+         f"(denominator={report.denominator_mode}; pending={report.pending}) ==="),
     ]
     for metric, name in (("claim", "claim_opinion"), ("url", "url_validity"),
                          ("harassment", "harassment_abuse")):

@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 import subprocess
-from typing import Any, Dict, List
+from typing import Any
 
 
 def resolve_xurl() -> str:
@@ -31,7 +31,7 @@ def resolve_xurl() -> str:
     return found or "xurl"
 
 
-def run_xurl(cmd: List[str], verbose_if_failed: bool = False) -> Dict[str, Any]:
+def run_xurl(cmd: list[str], verbose_if_failed: bool = False) -> dict[str, Any]:
     """
     Run `xurl` and return its JSON stdout as a Python dict.
     On Windows the leading "xurl" is resolved to a native executable.

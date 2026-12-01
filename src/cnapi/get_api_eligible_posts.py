@@ -1,8 +1,6 @@
 from datetime import datetime
-from typing import Dict, List
 
 from cnapi.xurl_util import run_xurl
-
 from data_models import Media, Post, PostWithContext
 
 
@@ -32,8 +30,8 @@ def _fetch_posts_eligible_for_notes(
     ]
     return run_xurl(cmd)
 
-def _parse_individual_post(item: Dict, media_by_key: Dict[str, Dict]) -> Post:
-    media_objs: List[Media] = []
+def _parse_individual_post(item: dict, media_by_key: dict[str, dict]) -> Post:
+    media_objs: list[Media] = []
     media_keys = item.get("attachments", {}).get("media_keys", [])
 
     for key in media_keys:
@@ -49,16 +47,14 @@ def _parse_individual_post(item: Dict, media_by_key: Dict[str, Dict]) -> Post:
     post = Post(
         post_id=item["id"],
         author_id=item["author_id"],
-        created_at=datetime.fromisoformat(
-            item["created_at"].replace("Z", "+00:00")
-        ),
+        created_at=datetime.fromisoformat(item["created_at"]),  # FURB162: fromisoformat 原生支持 Z（Python 3.11+）
         text=text,
         media=media_objs,
     )
     return post
 
 
-def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
+def _parse_posts_eligible_response(resp: dict) -> list[PostWithContext]:
     """
     Convert the raw JSON dict returned by `fetch_posts_eligible_for_notes`
     into a list of `Post` objects with their associated `Media`.
@@ -79,7 +75,7 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
     for media_obj in media_by_key.values():
         media_obj["media_type"] = media_obj.pop("type")
 
-    posts: List[Post] = []
+    posts: list[Post] = []
     for item in resp.get("data", []):
         post = _parse_individual_post(item, media_by_key)
 
@@ -124,7 +120,7 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
 
 def get_posts_eligible_for_notes(
     max_results: int = 2, test_mode: bool = True
-) -> List[PostWithContext]:
+) -> list[PostWithContext]:
     """
     Get posts eligible for notes by calling the Community Notes API.
     For more details, see: https://docs.x.com/x-api/community-notes/introduction

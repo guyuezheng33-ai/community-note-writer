@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import dotenv
+
 dotenv.load_dotenv(os.path.join(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))), ".env"))
 
@@ -38,7 +39,7 @@ def check(name, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}  {detail}")
 
 
-URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.I)
+URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
 
 
 class Resp:
@@ -57,14 +58,16 @@ def ds(content):
 
 
 def main():
+    from datetime import datetime
+
     import note_writer.llm_util as lu
-    from note_writer.write_note import (
-        NOTE_RESPONSE_SCHEMA, NO_NOTE_NEEDED, NOT_ENOUGH_EVIDENCE,
-        research_post_and_write_note,
-    )
     from data_models import Post, PostWithContext
     from note_writer.gate import count_chars
-    from datetime import datetime
+    from note_writer.write_note import (
+        NO_NOTE_NEEDED,
+        NOT_ENOUGH_EVIDENCE,
+        research_post_and_write_note,
+    )
 
     def make_post(pid, text, suggestions=None, links=None):
         return PostWithContext(
@@ -87,8 +90,8 @@ def main():
     for i, r in enumerate(refusals):
         payload_seen = {}
 
-        def capture(payload, _r=r, _i=i):
-            payload_seen["p"] = payload
+        def capture(payload, _r=r, _i=i, _seen=payload_seen):
+            payload_seen["p"] = payload  # noqa: B023 - _seen 默认参数已绑定，闭包不捕获循环变量
             return json.dumps(_r)
 
         post = make_post(f"synthetic-refusal-{i}", "An opinion with no checkable claim.")

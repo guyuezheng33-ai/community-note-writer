@@ -19,15 +19,16 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
 
 from cnapi.xurl_util import run_xurl
+from note_writer.grounding import check_note_grounding
 
-URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.I)
+URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
 
 # High-confidence abusive / argumentative patterns. Deliberately narrow: a
-# false rejection costs a submission slot (and tie-break 1 prefers fewer
-# submissions), but a false rejection of a good note costs a CRH opportunity.
+# false rejection of a good note costs a CRH opportunity — and the official
+# primary metric is TOTAL CRH count (coverage), with fewer submissions only
+# tie-break 1. The gate protects quota from clearly-bad notes, not from volume.
 _ABUSIVE_RE = re.compile(
     r"(?i)\b(idiot|moron|stupid|dumb|scumbag|loser|clown|pathetic|disgusting)\b"
     r"|\b(shut up|go away|you people|wake up sheeple)\b"
@@ -36,27 +37,32 @@ _ABUSIVE_RE = re.compile(
 _SHOUT_RE = re.compile(r"\b[A-Z]{3,}\b")
 _MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{3,}")
 
-LAST_EVALUATION_ERROR: Optional[str] = None
+LAST_EVALUATION_ERROR: str | None = None
 
 
 @dataclass
 class ToneScreen:
     ok: bool
     reason: str = ""
-    warnings: List[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
 class GateResult:
     passed: bool
     reason: str
-    claim_opinion_score: Optional[float] = None
-    url_valid: Optional[bool] = None
-    char_count: Optional[int] = None
+    claim_opinion_score: float | None = None
+    url_valid: bool | None = None
+    char_count: int | None = None
     # additive, observability only
-    tone_ok: Optional[bool] = None
-    evaluation_available: Optional[bool] = None
-    url_detail: List[Tuple[str, object]] = field(default_factory=list)
+    tone_ok: bool | None = None
+    evaluation_available: bool | None = None
+    url_detail: list[tuple[str, object]] = field(default_factory=list)
+    # additive: numeric grounding (note numbers must trace to post-side context)
+    grounding_ok: bool | None = None
+    grounding_reason: str | None = None
+    # additive: claim score below the soft target (passes, but ranked lower)
+    below_target: bool | None = None
 
 
 def count_chars(text: str) -> int:
@@ -72,7 +78,7 @@ def screen_tone(text: str) -> ToneScreen:
     the operator can inspect them in telemetry without dropping good notes.
     """
     without_urls = URL_RE.sub("", text or "")
-    warnings: List[str] = []
+    warnings: list[str] = []
     hit = _ABUSIVE_RE.search(without_urls)
     if hit:
         return ToneScreen(False, f"abusive language: {hit.group(0)!r}", warnings)
@@ -95,27 +101,65 @@ def _probe(url: str, timeout: int) -> object:
                 variant,
                 timeout=timeout,
                 allow_redirects=True,
-                headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"},
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/120.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
             )
             if r.status_code == 200:
                 return 200
             status: object = r.status_code
-        except Exception as exc:  # DNS / TLS / timeout / connection reset
+        except Exception as exc:  # DNS / TLS / timeout / connection reset  # noqa: BLE001 - DNS/TLS/timeout/connection reset 等多类异常统一兜底
             status = type(exc).__name__
     return status
 
 
-def verify_urls(text: str, timeout: int = 10) -> Tuple[bool, List[Tuple[str, object]]]:
-    """Canonical URL check: every URL must return 200, with a short retry.
+# Statuses that prove the resource exists even though it refuses our bot.
+_ALIVE_NON_200 = frozenset({401, 403, 405, 406, 429, 451})
+
+
+def _url_verdict(status: object) -> str:
+    """ok / bot_blocked / dead. Only 'dead' fails the gate."""
+    if status == 200:
+        return "ok"
+    if isinstance(status, int) and status in _ALIVE_NON_200:
+        return "bot_blocked"
+    return "dead"
+
+
+def verify_urls(text: str, timeout: int = 10, mode: str | None = None) -> tuple[bool, list[tuple[str, object]]]:
+    """Canonical URL check with a short retry. Two modes, one implementation.
 
     Both check_urls() and gate() go through here, so there is exactly one
     implementation of the official UrlValidity rule.
+
+    mode="live" (default; env URL_GATE_MODE overrides the default):
+      * 200 -> ok
+      * 401/403/405/406/429/451 -> alive but bot-blocked (the resource exists;
+        a human reviewer can open it). A real page that bot-blocks us
+        (arstechnica answers 405; many newsrooms 403/429) used to be scored
+        dead, which threw away a perfectly good note.
+      * anything else, incl. 404/410/5xx/DNS/TLS errors -> dead (fails).
+
+    mode="admission": EVERY URL must return 200. The official admission
+    evaluator checks HTTP 200 for every link (starter README, re-fetched);
+    bot-blocked pages are not guaranteed to pass UrlValidity high >= 95%,
+    so during the 50-note admission window we only submit 200-verified links.
     """
+    mode = (mode or os.getenv("URL_GATE_MODE", "live")).strip().lower()
+    if mode not in ("live", "admission"):
+        raise ValueError(f"unknown URL gate mode: {mode!r}")
     urls = URL_RE.findall(text or "")
     if not urls:
         return False, []
     retries = int(os.getenv("URL_CHECK_RETRIES", "1"))
-    detail: List[Tuple[str, object]] = []
+    detail: list[tuple[str, object]] = []
+    verdicts: list[str] = []
     for url in urls:
         status = _probe(url, timeout)
         for _ in range(retries):
@@ -124,19 +168,22 @@ def verify_urls(text: str, timeout: int = 10) -> Tuple[bool, List[Tuple[str, obj
             time.sleep(0.4)
             status = _probe(url, timeout)
         detail.append((url, status))
-    return all(status == 200 for _, status in detail), detail
+        verdicts.append(_url_verdict(status))
+    if mode == "admission":
+        return all(v == "ok" for v in verdicts), detail
+    return all(v != "dead" for v in verdicts), detail
 
 
-def check_urls(text: str, timeout: int = 10) -> bool:
+def check_urls(text: str, timeout: int = 10, mode: str | None = None) -> bool:
     """Backward-compatible boolean wrapper. Never silently passes on error."""
     try:
         import requests  # noqa: F401
     except ImportError as exc:
         raise RuntimeError("requests is required for the URL gate; refusing to silently pass") from exc
-    return verify_urls(text, timeout)[0]
+    return verify_urls(text, timeout, mode=mode)[0]
 
 
-def evaluate_claim_opinion(note_text: str, post_id: str) -> Optional[float]:
+def evaluate_claim_opinion(note_text: str, post_id: str) -> float | None:
     """POST /2/evaluate_note, return claim_opinion_score.
 
     Any failure returns None (never blocks a submission) but is recorded in
@@ -156,17 +203,39 @@ def evaluate_claim_opinion(note_text: str, post_id: str) -> Optional[float]:
                 return float(score)
         LAST_EVALUATION_ERROR = "response contained no claim_opinion_score"
         return None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - URL 校验外围兜底，任何异常都视为不可达
         LAST_EVALUATION_ERROR = f"{type(exc).__name__}: {str(exc)[:200]}"
         return None
 
 
-def gate(note_text: str, post_id: str, min_claim_score: Optional[float] = None) -> GateResult:
-    """Ordered gates: characters -> live URL -> tone -> claim_opinion.
+def claim_hard_floor() -> float:
+    """硬底线：只拒「明确差」的 note，保住配额不被 CRNH 打穿。
 
-    ``min_claim_score=None`` reads the configured threshold at CALL time (not
-    import time), so a .env change takes effect without a code edit. An
-    explicit float still overrides, keeping the original signature usable.
+    2026-11-25 真实 POST /2/notes/evaluate 校准：好事实 note -0.89 / +1.02；
+    差 note（观点/无关/无来源）-5.80 .. -3.07。-2.5 高于全部实测差 note、
+    低于全部实测好 note。MIN_CLAIM_SCORE（-1.5）自 2026-11-28 起降为软目标：
+    低于它不再跳过（coverage-first，官方主指标是 CRH 总数），只影响候选排序。
+    """
+    raw = os.getenv("CLAIM_HARD_FLOOR", "-2.5").strip()
+    return float(raw) if raw else -2.5
+
+
+def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
+         context_text: str | None = None, mode: str | None = None) -> GateResult:
+    """Ordered gates: characters -> grounding -> live URL -> tone -> claim floor.
+
+    ``min_claim_score`` is a SOFT target (ranking term), not a skip threshold:
+    a note scoring between the hard floor and the target still passes with
+    ``below_target=True``; best-of-N prefers above-target candidates. Only
+    scores below ``claim_hard_floor()`` are rejected. None reads
+    MIN_CLAIM_SCORE at CALL time (not import time).
+
+    ``mode`` selects the URL verdict rule: "admission" requires HTTP 200 for
+    every link; "live" (default) tolerates alive-but-bot-blocked pages.
+
+    ``context_text=None`` now FAILS the grounding gate (fail-closed,
+    2026-11-28): a note whose numbers cannot be traced to any post-side
+    material must not be submitted.
     """
     if min_claim_score is None:
         raw = os.getenv("MIN_CLAIM_SCORE", "-1.5").strip()
@@ -175,26 +244,43 @@ def gate(note_text: str, post_id: str, min_claim_score: Optional[float] = None) 
     if n < 1 or n > 280:
         return GateResult(False, f"char count {n} outside 1..280", char_count=n)
 
-    ok, detail = verify_urls(note_text)
+    g = check_note_grounding(note_text, context_text)
+    if not g.ok:
+        return GateResult(False, f"grounding gate: {g.reason}", char_count=n,
+                          grounding_ok=False, grounding_reason=g.reason)
+
+    eff_mode = (mode or os.getenv("URL_GATE_MODE", "live")).strip().lower()
+    ok, detail = verify_urls(note_text, mode=eff_mode)
     if not ok:
-        return GateResult(False, "URL check failed", char_count=n,
-                          url_valid=False, url_detail=detail)
+        if eff_mode == "admission":
+            bad = [f"{u} -> {s}" for u, s in detail if _url_verdict(s) != "ok"]
+        else:
+            bad = [f"{u} -> {s}" for u, s in detail if _url_verdict(s) == "dead"]
+        return GateResult(False, f"URL check failed: {bad}"[:220], char_count=n,
+                          url_valid=False, url_detail=detail,
+                          grounding_ok=g.ok, grounding_reason=g.reason)
 
     tone = screen_tone(note_text)
     strict = os.getenv("TONE_GATE_STRICT", "true").strip().lower() != "false"
     if not tone.ok and strict:
         return GateResult(False, f"tone gate: {tone.reason}", char_count=n,
-                          url_valid=True, tone_ok=False, url_detail=detail)
+                          url_valid=True, tone_ok=False, url_detail=detail,
+                          grounding_ok=g.ok, grounding_reason=g.reason)
 
     score = evaluate_claim_opinion(note_text, post_id)
     available = score is not None
-    if available and score < min_claim_score:
+    floor = claim_hard_floor()
+    if available and score < floor:
         return GateResult(
-            False, f"claim_opinion {score:.3f} < {min_claim_score}",
+            False, f"claim_opinion {score:.3f} < hard floor {floor}",
             claim_opinion_score=score, url_valid=True, char_count=n,
             tone_ok=tone.ok, evaluation_available=True, url_detail=detail,
+            grounding_ok=g.ok, grounding_reason=g.reason, below_target=True,
         )
+    below = available and score < min_claim_score
     return GateResult(
-        True, "passed", claim_opinion_score=score, url_valid=True, char_count=n,
+        True, "passed" if not below else "passed_below_target",
+        claim_opinion_score=score, url_valid=True, char_count=n,
         tone_ok=tone.ok, evaluation_available=available, url_detail=detail,
+        grounding_ok=g.ok, grounding_reason=g.reason, below_target=below,
     )

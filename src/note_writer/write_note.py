@@ -3,9 +3,18 @@
 关键差异（vs starter）：
 1. 强制 M 分类 —— 源码证实 NM 注记无法达到 CRH（见 _design/evidence/conflict-resolution.md）
 2. 移植官方 prompts.py 的研究顺序 / 读者需求三分类 / 来源归因 / 媒体 hedge / 字数核对
-3. plug 入 L0 派生信号：来源域名白名单 + few-shot 样例（先按 post 文本猜标签，避免二次调用）
+3. plug 入 L0 派生信号：按帖子正文/引用正文 + 是否带媒体推断标签假设，再取对应
+   历史高分 few-shot 桶；域名白名单经评估为有偏代理，**不**注入提示词。
 """
-from data_models import MisleadingTag, NoteResult, PostWithContext, ProposedMisleadingNote
+import os
+import re
+
+from data_models import (
+    MisleadingTag,
+    NoteResult,
+    PostWithContext,
+    ProposedMisleadingNote,
+)
 from note_writer.llm_util import get_grok_search_json_response
 from note_writer.signals import get_signals
 
@@ -29,44 +38,92 @@ NOTE_RESPONSE_SCHEMA = {
     "additionalProperties": False,
 }
 
-# 用于 few-shot 检索的启发式关键词 -> 官方标签名
-_TAG_HINTS = {
-    "factual_error": ["factual_error", "misleadingFactualError"],
-    "manipulated_media": ["manipulated_media", "misleadingManipulatedMedia"],
-    "outdated_information": ["outdated_information", "misleadingOutdatedInformation"],
-    "missing_important_context": ["missing_important_context", "misleadingMissingImportantContext"],
-    "disputed_claim_as_fact": ["disputed_claim_as_fact", "misleadingUnverifiedClaimAsFact"],
-    "misinterpreted_satire": ["misinterpreted_satire", "misleadingSatire"],
+# 标签假设用的文本线索（英文，帖子语料是英文）。
+# 注意：不能拿官方标签名去匹配帖子正文 —— 正文永远不会出现
+# "misleadingFactualError" 这种字符串，旧实现因此在真实 feed 上命中率 0/10，
+# 127 个 few-shot 桶全部退化成"固定取第一个桶的前两条"。
+_TAG_SIGNALS = {
+    "misleadingManipulatedMedia": (
+        r"video", r"footage", r"image", r"photo", r"picture", r"screenshot",
+        r"clip\b", r"deepfake", r"ai[- ]generated", r"edited", r"cgi",
+    ),
+    "misleadingOutdatedInformation": (
+        r"years ago", r"decades", r"recycled", r"resurfaced", r"previously",
+        r"old footage", r"last year", r"from 19\d\d", r"from 20[0-1]\d",
+    ),
+    "misleadingMissingImportantContext": (
+        r"missing", r"context", r"omits", r"leaves out", r"without mentioning",
+        r"doesn't mention", r"does not mention",
+    ),
+    "misleadingUnverifiedClaimAsFact": (
+        r"claims?\b", r"allegedly", r"reportedly", r"unconfirmed", r"rumou?r",
+        r"no evidence", r"sources? say",
+    ),
+    "misleadingFactualError": (
+        r"false", r"wrong", r"incorrect", r"debunked", r"hoax", r"fake", r"not true",
+    ),
+    "misleadingSatire": (r"satire", r"parody", r"joke", r"sarcasm"),
 }
 
-
-def _guess_signal_key(post_text):
-    """从 post 文本猜一个信号桶 key，零成本。"""
-    text = (post_text or "").lower()
-    guessed = []
-    for official_tag, aliases in _TAG_HINTS.items():
-        for a in aliases:
-            if a.lower() in text:
-                guessed.append(aliases[-1])  # 用官方 tag 列名做 key
-                break
-    return "|".join(sorted(set(guessed)))
+_FALLBACK_BY_MEDIA = {True: "misleadingManipulatedMedia",
+                      False: "misleadingMissingImportantContext"}
 
 
-def _signal_context(signal_key):
+def infer_tags(post_with_context: PostWithContext) -> set:
+    """从帖子正文/引用正文 + 是否带媒体，推断可能的误导标签集合。
+
+    只做假设，不写结论：命中的标签只用于挑选风格相近的历史高分样例。
+    """
+    blob = (post_with_context.post.text or "").lower()
+    if post_with_context.quoted_post:
+        blob += " " + (post_with_context.quoted_post.text or "").lower()
+    tags = {tag for tag, pats in _TAG_SIGNALS.items()
+            if any(re.search(p, blob) for p in pats)}
+    # 媒体不是标签证据：带图的帖也可能纯粹是"缺上下文"或"事实错误"。
+    # 只在文本毫无线索时才用 _FALLBACK_BY_MEDIA 兜底，避免所有带图帖同桶。
+    return tags
+
+
+def _pick_bucket(tags: set, has_media: bool, buckets: dict) -> str | None:
+    """在 few-shot 桶里挑与标签假设最匹配的一个（Jaccard + 媒体优先）。"""
+    best_key, best_score = None, -1.0
+    for key in buckets:
+        ktags = {t for t in key.split("|") if t}
+        if not ktags:
+            continue
+        union = tags | ktags
+        j = len(tags & ktags) / len(union) if union else 0.0
+        score = j + (0.01 if has_media and "misleadingManipulatedMedia" in ktags else 0.0)
+        if score > best_score:
+            best_key, best_score = key, score
+
+    if not tags and best_key is not None:
+        # 没有任何文本线索时，按是否有媒体挑专用桶，而不是让遍历顺序决定。
+        want = _FALLBACK_BY_MEDIA[has_media]
+        if want in buckets:
+            return want
+        for key in buckets:
+            if want in key.split("|"):
+                return key
+    return best_key
+
+
+def _signal_context(post_with_context: PostWithContext, limit: int = 3) -> tuple:
+    """返回 (few-shot 文本, 命中的桶 key)。桶为空时返回 ("", "")。"""
     signals = get_signals()
-    if not signals:
+    buckets = signals.get("S4_fewshot", {}) if signals else {}
+    if not buckets:
         return "", ""
-    shots = signals.get("S4_fewshot", {}).get(signal_key, [])
-    if not shots:
-        buckets = list(signals.get("S4_fewshot", {}).values())
-        shots = buckets[0][:2] if buckets else []
-    fewshot_lines = [f"- {s['text']}" for s in shots[:3]]
-    fewshot = "\n".join(fewshot_lines)
+
+    key = _pick_bucket(infer_tags(post_with_context), bool(post_with_context.post.media), buckets)
+    if not key:
+        return "", ""
+    shots = buckets.get(key, [])[:limit]
+    fewshot = "\n".join(f"- {s['text']}" for s in shots if s.get("text"))
     # 注意：域名历史 CRH 率是有偏代理（很多高率域名只是某次事件的一次性证据源，
     # 如 pastebin、支持页），把它当"可信来源白名单"会误导模型引用低质域名。
     # 因此不注入域名列表；来源质量完全由 L2 研究层的"打开并核验每个 URL"保证。
-    # S1 信号保留在 signals.json 里供离线研究，不进在线提示词。
-    return fewshot, ""
+    return fewshot, key
 
 
 # NotHelpful 标签 -> 可执行写作禁令（用于把 S6 高频组合翻译成约束）
@@ -127,8 +184,7 @@ def _rating_constraints():
     return "\n".join(lines)
 
 
-def _get_prompt_for_note_writing(post_desc: str, signal_key: str):
-    fewshot, whitelist = _signal_context(signal_key)
+def _get_prompt_for_note_writing(post_desc: str, fewshot: str = ""):
     rating_rules = _rating_constraints()
     rating_block = (
         f"\n\nLESSONS FROM HISTORICAL RATINGS (apply to this note):\n{rating_rules}\n"
@@ -137,11 +193,6 @@ def _get_prompt_for_note_writing(post_desc: str, signal_key: str):
     fewshot_block = (
         f"\n\nEXAMPLES OF NOTES THAT BECAME CURRENTLY RATED HELPFUL (historical, high quality):\n{fewshot}\n"
         if fewshot else ""
-    )
-    whitelist_block = (
-        f"\nSource domains historically associated with helpful notes: {whitelist}.\n"
-        "Prefer these when they genuinely support the claim; do not fabricate URLs.\n"
-        if whitelist else ""
     )
     return f"""You are writing a Community Note for a post on X. Follow these rules exactly.
 
@@ -177,7 +228,7 @@ WRITING RULES:
 OFFICIAL QUALITY BAR (from Community Notes guidance):
 - Helpful notes: {_OFFICIAL_HELPFUL}
 - Avoid every unhelpful trait: {_OFFICIAL_UNHELPFUL}
-{rating_block}{fewshot_block}{whitelist_block}
+{rating_block}{fewshot_block}
 Post:
 
     {post_desc}
@@ -220,30 +271,87 @@ Post text:
     return description
 
 
-def research_post_and_write_note(post_with_context: PostWithContext):
+def research_post_and_write_note(post_with_context: PostWithContext, candidate_index: int = 0):
+    """candidate_index 只用于 openweight 的 best-of-N 多样化；其他 provider 忽略。"""
     desc = _get_post_with_context_description_for_prompt(post_with_context)
-    signal_key = _guess_signal_key(post_with_context.post.text)
+    src_authority, weak_only = 0, False
+    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight":
+        # openweight 模型无内置联网：先经外接检索拿真实来源注入 context，
+        # 让离线模型可复用真实 URL、且数字可被 grounding 接地。检索失败返回空串，
+        # 不伪造、不放宽闸门（离线 override 仍会强制 NOT ENOUGH EVIDENCE）。
+        from note_writer.research import format_sources_block, research_urls
+
+        research_result = research_urls(post_with_context.post.text or "")
+        src_authority = research_result.authority_score
+        weak_only = research_result.weak_only
+        block = format_sources_block(research_result)
+        if block:
+            desc += "\n" + block + "\n"
+    fewshot, _matched_bucket = _signal_context(post_with_context)
     try:
         response = get_grok_search_json_response(
-            _get_prompt_for_note_writing(desc, signal_key), NOTE_RESPONSE_SCHEMA
+            _get_prompt_for_note_writing(desc, fewshot), NOTE_RESPONSE_SCHEMA,
+            candidate_index=candidate_index,
         )
-    except Exception as e:
-        return NoteResult(post=post_with_context, error=str(e), context_description=desc)
+    except Exception as e:  # noqa: BLE001 - 写帖外围兜底，保留原异常信息
+        return NoteResult(post=post_with_context, error=str(e), context_description=desc,
+                          source_authority=src_authority, weak_sources_only=weak_only)
 
-    if response["decision"] != "WRITE NOTE":
-        return NoteResult(post=post_with_context, refusal=response["decision"], context_description=desc)
-    if not response["misleading_tags"]:
+    decision = response.get("decision")
+    if decision is None:
+        return NoteResult(
+            post=post_with_context,
+            error=f"Model JSON missing 'decision': keys={sorted(response)[:8]}",
+            context_description=desc, source_authority=src_authority,
+            weak_sources_only=weak_only,
+        )
+    if decision != "WRITE NOTE":
+        return NoteResult(post=post_with_context, refusal=str(decision),
+                          context_description=desc, source_authority=src_authority,
+                          weak_sources_only=weak_only)
+    if not response.get("misleading_tags"):
         return NoteResult(
             post=post_with_context,
             error="Model wrote a note but chose no misleading tags.",
-            context_description=desc,
+            context_description=desc, source_authority=src_authority,
+            weak_sources_only=weak_only,
         )
+    note_text = response.get("note_text")
+    if not isinstance(note_text, str) or not note_text.strip():
+        return NoteResult(
+            post=post_with_context,
+            error="Model chose WRITE NOTE but returned no note_text.",
+            context_description=desc, source_authority=src_authority,
+            weak_sources_only=weak_only,
+        )
+    # 脚本自检兜底（参考"多文档核验助手" verify.py）：真实回执中 3 条空泛否定
+    # note（not supported/inaccurate 开头）全部 Medium、但都含具体事实。命中则
+    # 定向重写一次，只替换 note_text；decision/tags/gate 判据一律不动。
+    # 只作用 openweight；VAGUE_REWRITE=false 可关闭；重写异常一律保留原文。
+    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight" and \
+            os.getenv("VAGUE_REWRITE", "true").strip().lower() not in ("false", "0", "no"):
+        from note_writer.text_features import correction_signal
+        if correction_signal(note_text) == -1:
+            try:
+                from note_writer.llm_util import openweight_rewrite_vague_note
+                rewritten = openweight_rewrite_vague_note(
+                    _get_prompt_for_note_writing(desc, fewshot), NOTE_RESPONSE_SCHEMA, note_text,
+                )
+                rdecision = rewritten.get("decision")
+                rtext = rewritten.get("note_text")
+                if rdecision == "WRITE NOTE" and isinstance(rtext, str) and rtext.strip():
+                    note_text = rtext
+            except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
+                pass
     return NoteResult(
         post=post_with_context,
         note=ProposedMisleadingNote(
             post_id=post_with_context.post.post_id,
-            note_text=response["note_text"],
+            note_text=note_text,
             misleading_tags=[MisleadingTag(t) for t in response["misleading_tags"]],
+            source_authority=src_authority,
+            weak_sources_only=weak_only,
         ),
-        context_description=desc,
+        context_description=desc, source_authority=src_authority,
+        weak_sources_only=weak_only,
     )

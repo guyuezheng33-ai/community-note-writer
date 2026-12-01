@@ -19,8 +19,7 @@ automated pipeline, not human per-note selection.
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from datetime import UTC, datetime
 
 HARD_DAILY_CAP = 65
 DEFAULT_STATE_PATH = os.path.join("data", "ops", "state.json")
@@ -30,33 +29,38 @@ KEEP_DAYS = 120
 @dataclass
 class QuotaState:
     # UTC date -> list of post_ids submitted that day
-    days: Dict[str, List[str]] = field(default_factory=dict)
+    days: dict[str, list[str]] = field(default_factory=dict)
     # all post_ids ever submitted (idempotency across days)
-    seen: List[str] = field(default_factory=list)
+    seen: list[str] = field(default_factory=list)
     # in-flight reservations so concurrent workers cannot both pass the cap
-    reserved: List[str] = field(default_factory=list)
+    reserved: list[str] = field(default_factory=list)
+    # posts already attempted but refused/gated: exclude from future feeds so a
+    # small eligible pool is not exhausted by re-ranking the same hard posts.
+    # Separate from ``seen`` (submitted-only) to preserve idempotency semantics.
+    attempted: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> dict:
         # ``reserved`` is in-flight state, deliberately NOT persisted: a crash
         # must not leave a post permanently blocked by a stale reservation.
-        return {"days": self.days, "seen": self.seen}
+        return {"days": self.days, "seen": self.seen, "attempted": self.attempted}
 
     @classmethod
-    def from_dict(cls, raw: Dict) -> "QuotaState":
+    def from_dict(cls, raw: dict) -> "QuotaState":
         return cls(
             days={str(k): list(v) for k, v in (raw.get("days") or {}).items()},
             seen=list(raw.get("seen") or []),
+            attempted=list(raw.get("attempted") or []),
         )
 
 
-def utc_day(now: Optional[datetime] = None) -> str:
-    dt = now or datetime.now(timezone.utc)
+def utc_day(now: datetime | None = None) -> str:
+    dt = now or datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%d")
 
 
-def effective_cap(configured: Optional[int] = None) -> int:
+def effective_cap(configured: int | None = None) -> int:
     """Never allow a configured value above the official hard cap."""
     if configured is None:
         raw = os.getenv("DAILY_NOTE_CAP", "").strip()
@@ -73,9 +77,9 @@ def daily_count(state: QuotaState, day: str) -> int:
 def can_submit(
     state: QuotaState,
     post_id: str,
-    now: Optional[datetime] = None,
-    cap: Optional[int] = None,
-) -> Tuple[bool, str]:
+    now: datetime | None = None,
+    cap: int | None = None,
+) -> tuple[bool, str]:
     """Pure decision: would submitting this post right now be allowed?"""
     day = utc_day(now)
     limit = effective_cap(cap)
@@ -86,13 +90,25 @@ def can_submit(
     return True, "ok"
 
 
-def record(state: QuotaState, post_id: str, now: Optional[datetime] = None) -> QuotaState:
+def record(state: QuotaState, post_id: str, now: datetime | None = None) -> QuotaState:
     """Mutate state after a SUCCESSFUL submission only."""
     day = utc_day(now)
     state.days.setdefault(day, []).append(post_id)
     if post_id not in state.seen:
         state.seen.append(post_id)
     return state
+
+
+def mark_attempted(state: QuotaState, post_id: str) -> bool:
+    """Record a refused/gated post so future feeds do not re-rank it.
+
+    Returns True if newly added. Never touches ``seen``: a refused post is NOT
+    a submitted post, and the one-note-per-post idempotency rule stays intact.
+    """
+    if not post_id or post_id in state.seen or post_id in state.attempted:
+        return False
+    state.attempted.append(post_id)
+    return True
 
 
 def merge_seen(state: QuotaState, post_ids) -> int:
@@ -114,9 +130,9 @@ def merge_seen(state: QuotaState, post_ids) -> int:
 def reserve(
     state: QuotaState,
     post_id: str,
-    now: Optional[datetime] = None,
-    cap: Optional[int] = None,
-) -> Tuple[bool, str]:
+    now: datetime | None = None,
+    cap: int | None = None,
+) -> tuple[bool, str]:
     """Atomically claim a slot (call while holding the caller's lock)."""
     if post_id in state.reserved:
         return False, "already_in_flight"
@@ -126,7 +142,7 @@ def reserve(
     return ok, reason
 
 
-def commit(state: QuotaState, post_id: str, now: Optional[datetime] = None) -> QuotaState:
+def commit(state: QuotaState, post_id: str, now: datetime | None = None) -> QuotaState:
     """Turn a reservation into a recorded submission."""
     if post_id in state.reserved:
         state.reserved.remove(post_id)
@@ -139,13 +155,15 @@ def release(state: QuotaState, post_id: str) -> None:
         state.reserved.remove(post_id)
 
 
-def prune(state: QuotaState, today: Optional[str] = None, keep_days: int = KEEP_DAYS) -> QuotaState:
+def prune(state: QuotaState, today: str | None = None, keep_days: int = KEEP_DAYS) -> QuotaState:
     """Drop old per-day buckets; ``seen`` is intentionally never pruned."""
     from datetime import timedelta
 
     anchor = datetime.strptime(today or utc_day(), "%Y-%m-%d")
     cutoff = (anchor - timedelta(days=keep_days)).strftime("%Y-%m-%d")
     state.days = {d: v for d, v in state.days.items() if d >= cutoff}
+    # attempted is intentionally never pruned either: a refused post should stay
+    # out of future feeds for the whole run, same rationale as seen.
     return state
 
 
@@ -166,9 +184,9 @@ def save(state: QuotaState, path: str = DEFAULT_STATE_PATH) -> None:
     os.replace(tmp, path)
 
 
-def weekly_counts(state: QuotaState) -> Dict[str, int]:
+def weekly_counts(state: QuotaState) -> dict[str, int]:
     """Notes per ISO week - the prize eligibility check (>=100 in >=6 of 8 weeks)."""
-    out: Dict[str, int] = {}
+    out: dict[str, int] = {}
     for day, posts in state.days.items():
         d = datetime.strptime(day, "%Y-%m-%d")
         key = f"{d.isocalendar().year}-W{d.isocalendar().week:02d}"

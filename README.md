@@ -12,9 +12,9 @@ Based on the official starter writer: https://github.com/haiwen-li/competition-s
 
 | Layer | Starter | This writer |
 |---|---|---|
-| Post selection (L1) | Scores posts by binary flags | **Continuous score = number of note-request suggestions**, validated by an offline backtest on 119,516 historical feed posts (Top-500 CRH lift **2.27×** vs binary 1.20×) |
+| Post selection (L1) | Scores posts by binary flags | **Continuous score = number of note-request suggestions**, backtested on 119,516 historical feed posts with a time split; product-scope holdout gives Top-500 lift **2.177 [1.891–2.473]** and AUC 0.6379 vs equal-weight baseline 1.140 — **meets the pre-registered 1.5 / 0.55 bar**; the retired binarised score (1.185) is kept only as a control (see SOLUTION §10) |
 | Note writing (L3) | Single generic prompt | Enforces **MISINFORMED_OR_POTENTIALLY_MISLEADING** classification (NM notes cannot reach CRH by design — verified in scoring source and official guide), injects the official helpful/unhelpful quality checklist, historical few-shot examples bucketed by topic, and NotHelpful tag-combination constraints mined from 200M ratings |
-| Pre-submission gate (L4) | None | Character count + **live HTTP 200 check on every URL** + tone screen (HarassmentAbuse) + `POST /2/evaluate_note` ClaimOpinion filter; optionally best-of-N drafts scored by the same evaluator |
+| Pre-submission gate (L4) | None | Character count + **numeric grounding** + live URL reachability check on every URL (404/5xx fail; 401/403/405/429 count as "exists but bot-blocked") + tone screen (HarassmentAbuse) + `POST /2/evaluate_note` ClaimOpinion filter; best-of-N drafts (default 3, `--candidates` overrides) scored by the same evaluator |
 | Offline signals (L0) | None | Signals built from the public Community Notes dataset: topic CRH priors, few-shot example bank, rating-distribution calibration, NotHelpful combination fingerprints (statistical aggregation only — no foundation-model training, per contest rules) |
 | Operations | None | **65/day hard cap** enforcement, one-note-per-post idempotency reconciled with `notes_written`, in-flight slot reservation for concurrent workers, 50-note rolling admission window with gap simulation, and an append-only JSONL cost/telemetry log for the mandatory write-up |
 | Resilience | None | Bounded exponential-backoff retries on all API calls; URL probing mimics the evaluator's short retry |
@@ -60,21 +60,24 @@ See [SETUP.md](SETUP.md) for the complete official setup guide (X account, API k
 ```bash
 uv sync
 cp .env.example .env      # add XAI_API_KEY (or DEEPSEEK_API_KEY for an offline dry run)
-uv run src/main.py --num-posts 5 --dry-run   # fetch posts and draft notes without submitting
-uv run src/main.py --num-posts 10            # submit test-mode notes (respects the daily cap)
-uv run src/check_scores.py                    # evaluator scores for submitted test notes
-uv run src/check_admission.py --budget        # admission gates + how many high notes are still needed
+# All commands below use the shipped venv interpreter (POSIX: .venv/bin/python).
+.venv/Scripts/python.exe src/main.py --num-posts 5 --dry-run   # fetch posts and draft notes without submitting
+.venv/Scripts/python.exe src/main.py --num-posts 10            # submit test-mode notes (respects the daily cap)
+.venv/Scripts/python.exe src/check_scores.py                    # evaluator scores for submitted test notes
+.venv/Scripts/python.exe src/check_admission.py --budget        # admission gates + how many high notes are still needed
+.venv/Scripts/python.exe src/check_flywheel.py                  # advisory DAILY_NOTE_CAP from real receipts
 ```
 
 `--candidates N` generates N drafts per post and keeps the one with the highest `evaluate_note`
-score; default 1 preserves starter-like cost. `DAILY_NOTE_CAP=10` is recommended while the
+score; the default comes from `N_CANDIDATES` (3 unless changed) and the flag overrides it —
+3 drafts triples LLM cost per post. `DAILY_NOTE_CAP=10` is recommended while the
 writer is new (X starts new writers at 10 notes/day; the competition hard cap is 65/day and is
 always enforced). Keep `TEST_MODE=true` until the organiser confirms admission.
 
 Run every acceptance script before changing prompts or gates:
 
 ```bash
-for f in src/offline/verify*.py; do PYTHONPATH=src python "$f" || exit 1; done
+for f in src/offline/verify*.py; do PYTHONPATH=src .venv/Scripts/python.exe "$f" || exit 1; done
 ```
 
 ## Cost reporting

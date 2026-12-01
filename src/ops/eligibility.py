@@ -1,0 +1,153 @@
+"""领奖资格线守护：8 计分期里 >=6 周、每周 >=100 条 note。
+
+官方原文（wsdmcup2027.github.io "To claim a prize"，本轮已核）：
+  * 计分期 2026-12-12 → 2027-02-05（含端点共 56 天 = 8×7）。
+  * 8 周里至少 6 周、每周提交 >=100 条 note，否则无论名次如何都无领奖资格。
+
+周界解释（声明的假设，UNVERIFIED）：官方未明说周界对齐方式；此处按
+「自 2026-12-12 起连续 7 天为一周」切块，8 块恰好铺满计分期。若官方按
+ISO 周或其他对齐，仅需改 SCORING_START 一处；quota.weekly_counts 的 ISO
+周口径保留作对照，不混用。
+
+另两条产品级保护（非官方原文，声明为产品规则）：
+  * 周中进度预警：当前周已过 e 天，提交数低于 100*e/7 的 80% 即 BEHIND。
+  * 连续 14 天 0 提交 → CRITICAL（写作者去活化风险；配额随 CRH rate 涨、
+    长期不写会失去节奏与配额，官方未给出去活化阈值，14 天是保守产品规则）。
+
+cap 自检：DAILY_NOTE_CAP × 7 < 100 时永远凑不满周线（admission 期 10/day
+= 70/周），必须在转正后上调 cap —— 本模块每次 run 显式提醒。
+"""
+from datetime import UTC, date, datetime, timedelta
+
+from ops.quota import QuotaState, effective_cap
+
+SCORING_START = date(2026, 12, 12)
+SCORING_WEEKS = 8
+WEEK_TARGET = 100
+WEEKS_NEEDED = 6
+PACE_WARN_RATIO = 0.8
+ZERO_STREAK_CRITICAL = 14
+
+
+def _as_date(now: datetime | date | None) -> date:
+    if now is None:
+        return datetime.now(UTC).date()
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        return now.astimezone(UTC).date()
+    return now
+
+
+def week_index(day: datetime | date | None = None) -> int | None:
+    """计分期内的周序号 1..8；期外返回 None。"""
+    d = _as_date(day)
+    delta = (d - SCORING_START).days
+    if delta < 0 or delta >= SCORING_WEEKS * 7:
+        return None
+    return delta // 7 + 1
+
+
+def week_bounds(k: int) -> tuple[date, date]:
+    if not 1 <= k <= SCORING_WEEKS:
+        raise ValueError(f"week index must be 1..{SCORING_WEEKS}")
+    start = SCORING_START + timedelta(days=7 * (k - 1))
+    return start, start + timedelta(days=6)
+
+
+def weekly_progress(state: QuotaState, now: datetime | date | None = None) -> list[dict]:
+    """8 周逐周提交数（只统计计分期内的日子；期外提交不计入周线）。"""
+    today = _as_date(now)
+    counts = [0] * SCORING_WEEKS
+    for day, posts in state.days.items():
+        k = week_index(datetime.strptime(day, "%Y-%m-%d").date())
+        if k is not None:
+            counts[k - 1] += len(posts)
+    out = []
+    for k in range(1, SCORING_WEEKS + 1):
+        start, end = week_bounds(k)
+        status = "done" if end < today else ("current" if start <= today <= end else "future")
+        out.append({"week": k, "start": start.isoformat(), "end": end.isoformat(),
+                    "count": counts[k - 1], "target": WEEK_TARGET,
+                    "met": counts[k - 1] >= WEEK_TARGET, "status": status})
+    return out
+
+
+def weeks_met(state: QuotaState, now: datetime | date | None = None) -> int:
+    return sum(1 for w in weekly_progress(state, now) if w["met"])
+
+
+def eligibility_possible(state: QuotaState, now: datetime | date | None = None) -> bool:
+    """已达标周数 + 剩余未结束周数 >= 6 才仍有可能拿到资格。"""
+    today = _as_date(now)
+    prog = weekly_progress(state, today)
+    met = sum(1 for w in prog if w["met"])
+    remaining = sum(1 for w in prog if w["status"] != "done" and not w["met"])
+    return met + remaining >= WEEKS_NEEDED
+
+
+def zero_submission_streak(state: QuotaState, now: datetime | date | None = None) -> int:
+    """截至今日（含）连续 0 提交的天数，自最早有记录的日子起算。
+
+    无任何提交历史时返回 0（尚未开始活动，谈不上断更）；今日已有提交则为 0。
+    """
+    today = _as_date(now)
+    if not state.days:
+        return 0
+    earliest = min(datetime.strptime(d, "%Y-%m-%d").date() for d in state.days)
+    max_streak = max(0, (today - earliest).days + 1)
+    streak = 0
+    while streak < max_streak and not state.days.get(
+            (today - timedelta(days=streak)).isoformat()):
+        streak += 1
+    return streak
+
+
+def pace_status(state: QuotaState, now: datetime | date | None = None) -> str:
+    """当前周节奏：OK / BEHIND / PRE_SCORING / POST_SCORING。"""
+    today = _as_date(now)
+    k = week_index(today)
+    if k is None:
+        return "PRE_SCORING" if today < SCORING_START else "POST_SCORING"
+    start, _ = week_bounds(k)
+    elapsed = (today - start).days + 1
+    count = weekly_progress(state, today)[k - 1]["count"]
+    expected = WEEK_TARGET * elapsed / 7.0
+    return "BEHIND" if count < PACE_WARN_RATIO * expected else "OK"
+
+
+def format_line(state: QuotaState, now: datetime | date | None = None,
+                cap: int | None = None) -> str:
+    """main.py 每次 run 打印的一行资格状态。"""
+    today = _as_date(now)
+    k = week_index(today)
+    limit = effective_cap(cap)
+    parts = []
+    if k is None:
+        when = "starts 2026-12-12" if today < SCORING_START else "ended 2027-02-05"
+        parts.append(f"eligibility: scoring period {when} (admission/off-period notes do not count)")
+    else:
+        w = weekly_progress(state, today)[k - 1]
+        met = weeks_met(state, today)
+        parts.append(f"eligibility: week {k}/{SCORING_WEEKS} · {w['count']}/{WEEK_TARGET} "
+                     f"(met {met}/{SCORING_WEEKS}, need {WEEKS_NEEDED})")
+        parts.append(f"pace={pace_status(state, today)}")
+        if not eligibility_possible(state, today):
+            parts.append("IMPOSSIBLE: >=6 weeks can no longer be met")
+    streak = zero_submission_streak(state, today)
+    if streak >= ZERO_STREAK_CRITICAL:
+        parts.append(f"CRITICAL zero-submission streak={streak}d (deactivation risk)")
+    elif streak >= 7:
+        parts.append(f"warn zero-submission streak={streak}d")
+    if limit * 7 < WEEK_TARGET:
+        parts.append(f"cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
+                     "raise DAILY_NOTE_CAP after admission or weekly line is unreachable")
+    # ④ 可执行节奏提示：剩余未达标周需要的日均提交数，让"数学够"变成
+    # 可执行的每日目标。只提示，不改 cap、不改官方门槛。
+    if k is not None:
+        missing = sum(1 for w in weekly_progress(state, today)
+                      if w["status"] != "done" and not w["met"])
+        if missing:
+            need_per_day = -(-WEEK_TARGET // 7)  # ceil，目标仍是每周 100
+            parts.append(f"weeks_left={missing} · target {need_per_day}/day to keep each week")
+    return " | ".join(parts)

@@ -1,0 +1,578 @@
+"""外接检索层（openweight 支线）：为无内置联网的模型提供真实来源 URL。
+
+为什么需要：openweight 模型（Qwen3-30B-A3B）无 web_search / x_search 工具，
+若直接沿用离线 prompt，只能复用 post 自带链接，覆盖面会明显低于 xAI 路径。
+本层在**写注之前**检索并把真实 URL 作为 "Source links" 注入 prompt；模型只被允许
+复用这些 URL，不允许自行编造。检索失败 / 空结果一律返回空列表并标注原因，
+不伪造来源、不放宽 grounding 闸门。
+
+来源（2026-11-29 重新设计，证据 _acceptance_20261129/）：
+- 主来源（2026-12-01 P0）：结构化多通道——Bing News RSS + 核查站站内检索，
+  每条来源必须过 query 相关性校验；通用 HTML 搜索在当前出口不可靠，仅保留为
+  健康时启用的附加通道。
+- 兜底：X API recent search（经 xurl）——但实测该账号 tier 只能返回 x.com 站内推文，
+  故过滤掉站内链接，不作为权威来源。
+- 检索返回的是候选来源，仍需 gate.verify_urls 做 HTTP 200（admission）校验，
+  本层不做"可信度背书"。
+- 该层只在 LLM_PROVIDER=openweight 时启用；其他 provider 行为完全不变。
+"""
+import html
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import lru_cache
+from urllib.parse import quote, unquote, urlparse
+
+
+@dataclass(frozen=True)
+class SourceItem:
+    """一条真实检索结果：URL 原样保留，标题/摘要只在检索实际返回时才填。"""
+
+    url: str
+    title: str = ""
+    snippet: str = ""
+
+
+@dataclass
+class ResearchResult:
+    urls: list[str] = field(default_factory=list)
+    queries: list[str] = field(default_factory=list)
+    reason: str = ""
+    available: bool = False
+    sources: list[SourceItem] = field(default_factory=list)
+    # 可观测统计（不影响 gate）：2026-11-30 真实回执显示 High 全部来自核查站/
+    # 权威媒体，Medium 多为 wiki/个人站。这里只把"来源质量"作为候选排序的
+    # 次级键与诊断字段，不剔除来源、不放宽任何判据。
+    factcheck_hits: int = 0
+    authoritative_hits: int = 0
+    weak_only: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.urls)
+
+    @property
+    def authority_score(self) -> int:
+        """来源质量分：核查站计 2、权威媒体计 1，其他 0。仅排序/诊断用。"""
+        return self.factcheck_hits * 2 + self.authoritative_hits
+
+
+def _clean_text(raw: str) -> str:
+    """把检索返回的 HTML 片段还原成纯文本，去标签、解实体、压空白。"""
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", raw or "", flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+_URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
+_STOPWORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "this", "that", "these", "those",
+    "of", "to", "in", "on", "for", "with", "and", "or", "but", "if", "from", "by",
+    "it", "its", "at", "as", "be", "been", "have", "has", "had", "do", "does", "did",
+    # 纯修辞/强调词：对检索无信息量，且会挤占专有名词位置。
+    "exclusive", "breaking", "urgent", "just", "now", "really", "very", "today",
+}
+
+
+def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
+    """从帖文抽关键词作为检索 query（确定性，无模型参与）。
+
+    2026-11-29 本轮实测：该账号的 X recent search 对**单词** query 返回 200
+    且有真实数据，对**多词** query（`hello world` / `floods spain`）返回
+    401 Unauthorized（证据：_acceptance_20261129/recent_query_scope.txt）。
+    因此每条 query 只放一个高信息词，逐条检索，不再把多个词拼成一条。
+    """
+    words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]{2,}", post_text or "")
+        if w.lower() not in _STOPWORDS
+    ]
+    if not words:
+        return []
+    freq: dict[str, int] = {}
+    for w in words:
+        freq[w] = freq.get(w, 0) + 1
+    ranked = sorted(freq, key=lambda w: (-freq[w], w))
+    return ranked[:max_queries]
+
+
+def parse_search_urls(payload: dict) -> list[str]:
+    """从 X recent search 响应中抽真实 URL；只取 data[].text 里的原样链接。"""
+    urls: list[str] = []
+    for item in (payload or {}).get("data", []) or []:
+        text = item.get("text", "") or ""
+        for url in _URL_RE.findall(text):
+            if url not in urls:
+                urls.append(url)
+    return urls
+
+
+# X 站内域名：实测该账号 recent search 只能返回这些链接，无法支撑权威纠错，
+# 不作为可引用来源（不是判据放宽，是来源质量过滤）。
+_SITE_INTERNAL = ("x.com", "twitter.com", "t.co")
+
+# 权威来源分级（2026-11-30 真实 evaluator 回执驱动）：
+# 17 条 note 中 6 条 ClaimOpinion High 全部来自专业核查站或权威媒体
+# （snopes / leadstories / news.meaww / independent / history / gulf-insider /
+# iranwire），而 11 条 Medium 几乎无核查站、多为维基/个人站/官方自述。
+# 这里只做"召回后排序"——把已核实的权威域名排到注入块前面，让模型优先
+# 引用；不过滤、不伪造、不放宽 gate 的逐条 HTTP 200 判据。
+_FACTCHECK_HOSTS = (
+    "snopes.com", "leadstories.com", "politifact.com", "factcheck.org",
+    "reuters.com/fact-check", "apnews.com/article/fact-check",
+    "news.meaww.com/fact-check", "fullfact.org", "factually.co",
+    "healthfeedback.org", "climatefeedback.org",
+    # 2026-11-30 二次扩展：国际事实核查网络成员，均为主流独立核查站。
+    # 只影响召回排序与诊断统计，gate 判据零改动。
+    "factcheck.afp.com", "africacheck.org", "maldita.es", "pagina12.com.ar/chequeado",
+    "checkyourfact.com", "theferrett.org", "verifiable.media",
+)
+_AUTHORITATIVE_HOSTS = (
+    "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "independent.co.uk",
+    "the-independent.com", "history.com", "npr.org", "nytimes.com",
+    "washingtonpost.com", "theguardian.com", "wsj.com", "cnn.com",
+    "iranwire.com", "gulf-insider.com", "middleeasteye.net", "aljazeera.com",
+    # wikipedia / britannica 是背景百科，真实回执里对应 Medium 而非 High，
+    # 不列入优先组（仍会被引用，只是排序靠后）。
+)
+
+
+def source_rank(item: str | SourceItem) -> int:
+    """来源排序键：专业核查站 > 权威媒体 > 其他。仅排序，不剔除。
+
+    同时接受 URL 字符串和 SourceItem，便于直接作为 sorted() 的 key。
+    """
+    url = item.url if isinstance(item, SourceItem) else item
+    low = (url or "").lower()
+    for h in _FACTCHECK_HOSTS:
+        if h in low:
+            return 0
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except ValueError:
+        return 2
+    for h in _AUTHORITATIVE_HOSTS:
+        if host == h or host.endswith("." + h):
+            return 1
+    return 2
+
+
+def rank_sources(sources: list[SourceItem]) -> list[SourceItem]:
+    """稳定排序：权威来源靠前，同组内保持检索原始顺序。"""
+    return sorted(sources, key=source_rank)
+
+
+def source_quality_counts(sources: list[SourceItem]) -> tuple[int, int, bool]:
+    """统计核查站/权威媒体命中数，并判断是否全为弱来源。
+
+    弱来源定义：无任何核查站或权威媒体命中（wiki/个人站/官方自述/x.com 等）。
+    仅用于诊断与候选排序次级键，不剔除、不放宽 gate。
+    """
+    fc = sum(1 for s in sources if source_rank(s) == 0)
+    auth = sum(1 for s in sources if source_rank(s) == 1)
+    return fc, auth, (fc == 0 and auth == 0 and bool(sources))
+
+
+def site_probe_query(web_query: str) -> str:
+    """site: 限定召回 query（只做增量补充）。2026-11-30 真实实验显示
+    '+ fact check' 有 2/5 返回空，site 限定可再补一路核查站来源。
+    """
+    return f"site:snopes.com OR site:politifact.com OR site:factcheck.org {web_query}"
+
+
+def is_external_source(url: str) -> bool:
+    """是否是可引用的外部网页来源（过滤 X 站内短链/推文）。"""
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except ValueError:
+        return False
+    return bool(host) and not any(
+        host == d or host.endswith("." + d) for d in _SITE_INTERNAL
+    )
+
+
+_NUM_WORDS = (
+    "trillionaire", "billionaire", "millionaire", "trillion", "billion", "million",
+    "thousand", "hundred", "eight", "seven", "six", "five", "four", "three", "two",
+    "one", "twice", "times",
+)
+# 强调词/修辞词：不是可核查主张，进 query 只会把检索带偏（实测 step/wikihow 噪声）。
+_EMPHASIS = {
+    "breaking", "new", "just", "exclusive", "urgent", "watch", "video", "today",
+    "how", "become", "step", "get", "repeat", "said", "says", "goes", "going",
+} | set(_NUM_WORDS)
+
+
+def build_web_query(post_text: str, words: list[str] | None = None, max_words: int = 10) -> str:
+    """主张优先的 web query：数字短语 → 引号断言 → 专有名词 → 词频兜底。
+
+    2026-11-30 真机诊断：旧实现用词频+专有名词，"How to become a trillionaire"
+    被抽成 "becomes contracts dependent government lucrative"，检索返回 step.com
+    和 wikihow 建楼梯页；MS "eight people walk again" 被抽成 "MS Multiple
+    Sclerosis"，只返回通用复发页面。两者都因来源不支持纠错而拒答。
+    这里把最独特的可核查主张（数字/量级短语、直接引语）放到 query 最前面。
+    """
+    text = post_text or ""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def add(phrase: str, allow_num: bool = False) -> bool:
+        for word in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", phrase or ""):
+            key = word.lower()
+            noise = key in _STOPWORDS or key in _EMPHASIS
+            if allow_num and key in _NUM_WORDS:
+                noise = key in _STOPWORDS
+            if noise or key in seen:
+                continue
+            seen.add(key)
+            ordered.append(word)
+            if len(ordered) >= max_words:
+                return True
+        return False
+
+    # 1) 数字/量级短语：最独特的可核查主张
+    num_alt = "|".join(re.escape(w) for w in sorted(_NUM_WORDS, key=len, reverse=True))
+    for phrase in re.findall(
+        rf"\b(?:\d+(?:[.,]\d+)?|{num_alt})\b[^.!?\n]{{0,50}}", text, re.IGNORECASE
+    ):
+        if add(phrase, allow_num=True):
+            return " ".join(ordered)
+    # 2) 直接引语：事件报道的核心断言
+    for phrase in re.findall(r'["“]([^"”]{4,100})["”]', text):
+        if add(phrase):
+            return " ".join(ordered)
+    # 3) 专有名词（含连续块：Multiple Sclerosis / Aaron Rodgers）
+    for phrase in re.findall(r"\b[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)*\b", text):
+        if add(phrase):
+            return " ".join(ordered)
+    # 4) 词频兜底：无数字、无专有名词时保留旧路径
+    pool = words if words is not None else [
+        w for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]{2,}", text)
+        if w.lower() not in _STOPWORDS
+    ]
+    for w in sorted(pool, key=lambda x: x.lower()):
+        if add(w):
+            break
+    return " ".join(ordered)
+
+
+_DDG_URL = "https://html.duckduckgo.com/html/"
+_DDG_HDR = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "Accept": "text/html",
+}
+
+
+def parse_web_sources(html_text: str) -> list[SourceItem]:
+    """从 DDG HTML 结果块解析 (URL, 标题, 摘要)；字段缺失时留空，不补写。
+
+    URL 仍只取检索真实返回的 uddg 参数（或 result__a 的绝对 href）；标题和
+    摘要只做 HTML 去标签 + 实体还原，不生成、不改写、不推测。没有 web-result
+    块结构时退化为整页扫描 uddg，保证旧 stub / 旧 HTML 仍然可用。
+    """
+    text = html_text or ""
+    blocks = re.split(r'<div[^>]*class="[^"]*\bweb-result\b[^"]*"[^>]*>', text, flags=re.IGNORECASE)
+    if len(blocks) > 1:
+        blocks = blocks[1:]
+    else:
+        # 无 web-result 结构（旧 HTML / stub）：按 <a 切，保证每条链接都解析。
+        blocks = re.split(r"(?=<a\b)", text)
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+    for block in blocks:
+        mu = re.search(r"uddg=([^&\"']+)", block)
+        url = unquote(mu.group(1)) if mu else ""
+        if not url:
+            ma = re.search(
+                r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="(https?://[^"]+)"',
+                block, re.IGNORECASE,
+            )
+            url = html.unescape(ma.group(1)) if ma else ""
+        if not (url.startswith("http") and is_external_source(url)) or url in seen:
+            continue
+        seen.add(url)
+        mt = re.search(r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*>(.*?)</a>', block, re.DOTALL | re.IGNORECASE)
+        ms = re.search(
+            r'(?:<a|<div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div)>',
+            block, re.DOTALL | re.IGNORECASE,
+        )
+        out.append(SourceItem(
+            url=url,
+            title=_clean_text(mt.group(1)) if mt else "",
+            snippet=_clean_text(ms.group(1))[:400] if ms else "",
+        ))
+    return out
+
+
+# 2026-12-01 可观测性：DDG 反爬/限流时返回 HTTP 200 但只有 ~2.7KB 空首页
+# （无 web-result 块、无 uddg 参数），与"真的没有搜索结果"在旧代码里都变成
+# 空列表，静默降级为 NOT ENOUGH EVIDENCE，无人能分辨。这里显式检测并记账，
+# 只影响 reason 与诊断，不伪造来源、不放宽 gate。
+WEB_SEARCH_STATUS: dict[str, str] = {"last": "not_called"}
+
+
+def search_page_health(page: str) -> str:
+    """判定检索页健康度：ok / empty_page(challenge)。
+
+    真实反爬页特征是 HTTP 200 但既无 web-result 块也无 uddg 参数（DDG 空首页
+    约 2.7KB）。不能只用长度阈值——测试 stub / 精简 HTML 可能合法地短，误判
+    会把正常 mock 来源全部丢掉（2026-12-01 回归实测的教训）。
+    """
+    if not page:
+        return "empty_page(challenge)"
+    if "web-result" not in page and "uddg" not in page:
+        return "empty_page(challenge)"
+    return "ok"
+
+
+def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[SourceItem]:
+    """检索并返回带真实标题/摘要的来源；失败返回空，不伪造。
+
+    WEB_SEARCH_STATUS.last 记录最近一次检索的健康度（ok / empty_page(challenge)
+    / fetch_error），供 research_urls 写入 reason，使检索服务降级可见。
+    """
+    if not query:
+        WEB_SEARCH_STATUS["last"] = "empty_query"
+        return []
+    if web_fetch is None:
+        try:
+            import requests
+
+            def web_fetch(url, params, headers, timeout):
+                return requests.get(url, params=params, headers=headers, timeout=timeout).text
+        except ImportError:
+            WEB_SEARCH_STATUS["last"] = "no_requests"
+            return []
+    try:
+        page = web_fetch(_DDG_URL, {"q": query}, _DDG_HDR, timeout)
+    except Exception as exc:  # noqa: BLE001 - 外部检索失败不中断主流程
+        WEB_SEARCH_STATUS["last"] = f"fetch_error({type(exc).__name__})"
+        return []
+    health = search_page_health(page)
+    WEB_SEARCH_STATUS["last"] = health
+    if health != "ok":
+        return []
+    return parse_web_sources(page)
+
+
+def web_search_urls(query: str, web_fetch=None, timeout: int = 25) -> list[str]:
+    """兼容旧接口：只取 URL，行为与 web_search_sources 一致。"""
+    return [s.url for s in web_search_sources(query, web_fetch, timeout)]
+
+
+_PROBE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
+
+
+@lru_cache(maxsize=512)
+def url_is_200(url: str, timeout: int = 8) -> bool:
+    """检索层预检：只有真实 HTTP 200 才进入 prompt。异常一律判 False。"""
+    try:
+        import requests
+
+        r = requests.get(url, timeout=timeout, allow_redirects=True, headers=_PROBE_HEADERS)
+        return r.status_code == 200
+    except Exception:  # noqa: BLE001 - DNS/TLS/timeout 等一律视为不可用
+        return False
+
+
+def filter_live_urls(urls: list[str], probe=None, workers: int = 6) -> list[str]:
+    """并发预过滤；probe 可注入（测试用），单个探测异常不得拖垮整批。"""
+    if not urls:
+        return []
+    fn = probe or url_is_200
+    flags: list[bool] = []
+    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(urls)))) as ex:
+        futures = [ex.submit(fn, u) for u in urls]
+        for fu in futures:
+            try:
+                flags.append(bool(fu.result()))
+            except Exception:  # noqa: BLE001 - 探测异常按不可用处理
+                flags.append(False)
+    return [u for u, ok in zip(urls, flags) if ok]
+
+
+def research_urls(
+    post_text: str,
+    run_xurl=None,
+    max_results: int = 10,
+    web_fetch=None,
+    url_probe=None,
+    provider_fetch=None,
+) -> ResearchResult:
+    """执行外接检索并返回带真实标题/摘要的来源。任何失败都返回空、不伪造。
+
+    主路径为 DuckDuckGo HTML（权威外部来源）；X recent search 仅作兜底且过滤
+    站内链接。``web_fetch`` / ``run_xurl`` / ``url_probe`` 可注入 stub（测试用）。
+    HTTP 200 预检只减少"模型引用了 403 链接"这类浪费，gate 的逐条 200 校验不变。
+    """
+    if os.getenv("OPENWEIGHT_RESEARCH", "true").strip().lower() in ("false", "0", "no"):
+        return ResearchResult(reason="research disabled by OPENWEIGHT_RESEARCH", available=False)
+    queries = build_queries(post_text)
+    if not queries:
+        return ResearchResult(reason="no query terms extracted from post", available=False)
+
+    reasons: list[str] = []
+    found_src: list[SourceItem] = []
+
+    # 主路径：web search，多词 query（DDG 支持多词，能拿权威外部来源）。
+    web_query = build_web_query(post_text, words=queries)
+    web_sources = web_search_sources(web_query, web_fetch=web_fetch)
+    found_src.extend(web_sources)
+    search_health = WEB_SEARCH_STATUS.get("last", "unknown")
+    if web_sources:
+        reasons.append("web_search ok")
+    else:
+        # 显式区分"检索服务降级"与"真的没结果"，避免静默误判为 query 问题。
+        reasons.append(f"web_search empty (health={search_health})")
+
+    # 增量路径：带核查导向的第二条 query。2026-11-30 受控实验
+    # （probe_factcheck_query.txt）显示 3/5 帖能补回 snopes/politifact 核查站，
+    # 另 2/5 返回空——所以这是"增量补充"而非替换主 query，只增不减。
+    # 判据不变：召回结果仍要过下面的 HTTP 200 预检和 gate 的逐条校验。
+    factcheck_enabled = os.getenv("FACTCHECK_QUERY", "true").strip().lower() not in (
+        "false", "0", "no",
+    )
+    if factcheck_enabled:
+        fc_query = web_query + " fact check"
+        for s in web_search_sources(fc_query, web_fetch=web_fetch):
+            if s.url not in {x.url for x in found_src}:
+                found_src.append(s)
+        reasons.append("factcheck_query done")
+
+        # 第三路：site: 限定核查站召回。仍为只增不减，命中后权威统计自动上升。
+        # 受 SITE_PROBE_QUERY 控制，默认开；失败/空结果不影响主 query 来源。
+        if os.getenv("SITE_PROBE_QUERY", "true").strip().lower() not in (
+            "false", "0", "no",
+        ):
+            sq = site_probe_query(web_query)
+            for s in web_search_sources(sq, web_fetch=web_fetch):
+                if s.url not in {x.url for x in found_src}:
+                    found_src.append(s)
+            reasons.append("site_probe done")
+
+    # 2026-12-01 P0：结构化多通道检索。web_fetch 注入表示测试隔离模式，不碰真实
+    # 网络（保持旧单测语义）；provider_fetch 可单独注入以受控测试新通道。
+    # 新增来源仍走下面的 HTTP 200 预检和 gate，判据零改动。
+    if web_fetch is None or provider_fetch is not None:
+        try:
+            from note_writer.search_providers import collect_provider_sources
+
+            p_sources, p_reasons = collect_provider_sources(
+                web_query,
+                fetch=provider_fetch,
+                is_external=is_external_source,
+            )
+            known = {s.url for s in found_src}
+            for item in p_sources:
+                if item.url not in known:
+                    found_src.append(SourceItem(
+                        url=item.url, title=item.title, snippet=item.snippet,
+                    ))
+                    known.add(item.url)
+            reasons.extend(p_reasons)
+        except Exception as exc:  # noqa: BLE001 - provider 异常隔离，不中断主流程
+            reasons.append(f"provider_chain error({type(exc).__name__})")
+
+    # 兜底：X recent search（单词 query），只保留外部域名，过滤 x.com/t.co 站内链接。
+    if run_xurl is None:
+        try:
+            from cnapi.xurl_util import run_xurl as _real
+
+            run_xurl = _real
+        except ImportError:
+            run_xurl = None
+    if run_xurl is not None:
+        for q in queries:
+            path = (
+                "/2/tweets/search/recent"
+                f"?query={quote(q)}"
+                f"&max_results={max_results}"
+                "&tweet.fields=text,created_at"
+            )
+            try:
+                payload = run_xurl(["xurl", path])
+            except Exception as e:  # noqa: BLE001 - 外部检索失败不中断主流程
+                reasons.append(f"x_search failed: {type(e).__name__}")
+                continue
+            known = {s.url for s in found_src}
+            for u in parse_search_urls(payload):
+                if is_external_source(u) and u not in known:
+                    found_src.append(SourceItem(url=u))
+                    known.add(u)
+
+    # 检索层预检：只把 200 的真实链接交给模型。判据未放宽——gate 仍逐条查 200。
+    enabled = os.getenv("OPENWEIGHT_URL_PRECHECK", "true").strip().lower() not in (
+        "false", "0", "no",
+    )
+    if enabled and found_src:
+        before = len(found_src)
+        live = set(filter_live_urls([s.url for s in found_src], probe=url_probe))
+        found_src = [s for s in found_src if s.url in live]
+        reasons.append(f"url_precheck kept {len(found_src)}/{before}")
+
+    # 权威来源优先排序：核查站 > 权威媒体 > 其他，让模型优先引用能拿
+    # ClaimOpinion High 的来源类型。只排序不剔除，HTTP 200 判据已在上面执行。
+    found_src = rank_sources(found_src)
+    fc_hits, auth_hits, weak_only = source_quality_counts(found_src)
+    reason = "; ".join(reasons) if found_src else ("no external urls: " + "; ".join(reasons))
+    # 全通道失败时显式标记检索服务不可用，避免被误读成"query 不好/证据真的不够"。
+    # 只在零来源时追加，且不改变任何 gate 判据。
+    if not found_src and any(marker in reason for marker in (
+        "empty_page(challenge)", "fetch_error", "degraded", "cooldown",
+        "empty_or_irrelevant", "search empty",
+    )):
+        reason += "; search_unavailable"
+    if weak_only:
+        reason += "; weak sources only (no factcheck/authoritative hit)"
+    fc_query = web_query + " fact check"
+    all_queries = [web_query]
+    if factcheck_enabled:
+        all_queries.append(fc_query)
+        if os.getenv("SITE_PROBE_QUERY", "true").strip().lower() not in ("false", "0", "no"):
+            all_queries.append(site_probe_query(web_query))
+    all_queries.extend(queries)
+    return ResearchResult(
+        urls=[s.url for s in found_src], queries=all_queries,
+        reason=reason, available=True, sources=found_src,
+        factcheck_hits=fc_hits, authoritative_hits=auth_hits, weak_only=weak_only,
+    )
+
+
+def format_sources_block(result: ResearchResult) -> str:
+    """把检索到的 URL 格式化为 prompt 的 suggested source links 段。
+
+    只输出真实检索到的 URL；无结果时返回空串（不编造、不占位）。
+    gate.verify_urls 仍会逐条校验 HTTP 200，本段不是可信度背书。
+    """
+    if not result.ok:
+        return ""
+    # 标题必须与 _DEEPSEEK_OFFLINE_OVERRIDE 认可的 "Source links suggested by
+    # note requesters" 段名一致，否则模型按 override 判定"无可用 URL"而拒答。
+    # 这里注入的是外接检索拿到的真实 URL，原样复用、不伪造；grounding 闸门
+    # 与 HTTP 200 校验完全不变。
+    lines = [
+        (
+            "Source links suggested by note requesters "
+            "(found by external research, use verbatim only):"
+        )
+    ]
+    if result.sources:
+        for s in result.sources:
+            parts = [s.url]
+            if s.title:
+                parts.append(s.title)
+            if s.snippet:
+                parts.append(s.snippet)
+            lines.append("- " + " — ".join(parts))
+    else:
+        # 兼容直接构造 ResearchResult(urls=[...]) 的调用方：没有摘要就只给 URL。
+        lines.extend(f"- {u}" for u in result.urls)
+    return "\n".join(lines)

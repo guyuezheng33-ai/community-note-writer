@@ -1,0 +1,41 @@
+{
+  "source": {
+    "notes": "notes-00000.zip",
+    "status": "noteStatusHistory-00000.zip"
+  },
+  "definition": {
+    "CRH": "mostRecentNonNMRStatus == CURRENTLY_RATED_HELPFUL",
+    "M": "classification == MISINFORMED_OR_POTENTIALLY_MISLEADING",
+    "time_to_crh": "timestampMillisOfFirstNonNMRStatus - createdAtMillis"
+  },
+  "boundary": "官方公开数据集的历史分布，不是本产品计分期实测；dry-run 未连计分 API，不声称计分期 CRH 数或名次。",
+  "scale": {
+    "notes_rows": 3251685,
+    "m_notes": 2651978,
+    "m_crh_notes": 358515
+  },
+  "time_to_crh_days": {
+    "n": 358515,
+    "median": 0.3121,
+    "p10": 0.0881,
+    "p90": 2.1886
+  },
+  "weekly_crh": {
+    "weeks": 236,
+    "mean": 1519.13,
+    "median": 1758,
+    "max": 3486
+  },
+  "media_crh_rate": {
+    "1": {
+      "n": 169731,
+      "crh": 36484,
+      "crh_rate": 0.214952
+    },
+    "0": {
+      "n": 2482247,
+      "crh": 322031,
+      "crh_rate": 0.129734
+    }
+  }
+}

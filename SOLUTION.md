@@ -15,13 +15,16 @@
 | 榜单附带 | `median time to CRH`、CRH rate、媒体帖的 CRH rate 与 note count | 时间戳审计、媒体帖标记 | 已核实 |
 | 准入 | 最近 50 条 test notes 四条线，**达标后随机抽取** | `ops/admission.py` + 预筛闸门 | 已核实 |
 | 配额 | 竞赛硬上限 `65/day`；新 writer `10/day`，随 CRH 率缩放 | `ops/quota.py` | 已核实 |
-| 领奖门槛 | 8 周里 ≥6 周每周 ≥100 notes + 开源 + write-up | `weekly_counts()`，稳定日产 | 已核实 |
+| 领奖门槛 | 8 周里 ≥6 周每周 ≥100 notes + 开源 + write-up | `ops/eligibility.py` 每 run 打印 week k/8 · n/100 + 节奏/断更/cap 预警 | 已核实 |
 | Write-up | `design, findings, hardware required and operational costs` | `ops/telemetry.py` 客观 token/调用审计 | 已核实 |
 | 代码审计 | `Code audit ensures compliance` + 模型尺寸核验 | 密钥不入库、模型声明一致 | 已核实 |
 | 额外机会 | Parallel 为 finalist agents 提供 `$5k credit` | 使用条件未公布，不为此改架构 | **未核实** |
 
-**关键推论**：Tie-break 1 是「更少提交」，所以「多写几条碰运气」在名次相同时是负分。
-闸门的精度直接决定名次，不是可选项。
+**关键推论（2026-11-28 修正）**：主指标是计分期 CRH **总数**（"agents win by
+improving coverage"），「更少提交」只是 tie-break 1（总数打平才用）。因此策略是
+**配额内 Top-K 全交 + 闸门保质量**：硬底线拒明确差 note 保住配额与 tie-break，
+但不再把「少提交」当主目标压量。旧推论「多写几条碰运气是负分」只在 CRH 总数
+打平时成立，已按官方原文翻正。
 
 ### 与旧记录的差异（冲突项并排保留，不静默覆盖）
 
@@ -39,8 +42,8 @@
 |---|---|---|---|
 | 分类 | 模型自由判断，可能写出 NM 风格注记 | 强制 M 类，无可纠错帖直接 skip | 源码 `note_ratings.py:738-743` 的 CRH 规则排除 NM；325 万条数据验证 |
 | 研究 | 一次 Grok 调用包办 | 强制研究顺序 + 来源核验 + 媒体 hedge | 官方 `collaborative-note-generator/prompts.py:413-801` |
-| 决策 | 写出即提交 | 字数 → 每个 URL 实测 HTTP 200 → 中性语言预筛 → `evaluate_note`，可选 best-of-N 择优 | 官方三个 evaluator 的判定方式 |
-| 选贴 | feed 顺序盲取 | 连续 suggestions 数量排序 | 119,516 条回测 Top-500 lift 2.265× |
+| 决策 | 写出即提交 | 字数 → 每个 URL 实测可达（200 或"存在但拒 bot"的 401/403/405/429；404/5xx 才算死链）→ 中性语言预筛 → `evaluate_note`，best-of-N（默认 3）择优 | 官方三个 evaluator 的判定方式 |
+| 选贴 | feed 顺序盲取 | 连续 suggestions 数量排序 | 119,516 条时间切分回测：产品口径 holdout Top-500 lift **2.177** [1.891–2.473]、AUC 0.6379（达标）；旧二值口径 1.185 仅作对照 |
 | 运营 | 无 | 65/day 硬上限、每帖幂等、在途名额预留、50 条滚动窗口、JSONL 成本审计 | 官网配额/准入/write-up 规则 |
 | 数据 | 无 | 离线派生：话题先验 / few-shot / ratings 淘汰指纹 | 公开数据的统计聚合 |
 | 合规 | — | 不训练任何 foundation model；全流程自动化，无 per-note 人工介入 | 赛事规则原文 |
@@ -98,7 +101,7 @@ PYTHONPATH=src python src/offline/build_rating_signals.py   # 约 20 分钟
 ### 2. 独立验收（改提示词或闸门前后必须重跑）
 
 ```bash
-for f in src/offline/verify*.py; do PYTHONPATH=src python "$f" || exit 1; done
+for f in src/offline/verify*.py; do .venv/bin/python "$f" || exit 1; done   # Windows: .venv\Scripts\python.exe
 ```
 
 任一 FAIL 退出码 1。不用上一次的结论证明这一次。
@@ -108,15 +111,16 @@ for f in src/offline/verify*.py; do PYTHONPATH=src python "$f" || exit 1; done
 ```bash
 cp .env.example .env
 uv sync
-PYTHONPATH=src python src/main.py --num-posts 10 --dry-run
-PYTHONPATH=src python src/main.py --num-posts 10            # TEST_MODE=true，提交测试注记
-PYTHONPATH=src python src/check_admission.py --budget        # 四指标 + 还差几条
+.venv\Scripts\python.exe src/main.py --num-posts 50 --dry-run   # Windows shipped venv；POSIX 用 .venv/bin/python
+.venv\Scripts\python.exe src/main.py --num-posts 50            # TEST_MODE=true，宽取帖后按剩余配额 Top-K 提交测试注记
+.venv\Scripts\python.exe src/check_admission.py --budget        # 四指标 + 还差几条
 ```
 
 - `DAILY_NOTE_CAP=10`：新 writer 官方起始 10/day；代码始终再截断到 65/day 硬上限。
-- `--candidates N`：每帖生成 N 份草稿，用 `evaluate_note` 选最高分。默认 1，不增加成本。
+- `--candidates N`：每帖生成 N 份草稿，用 `evaluate_note` 选最高分。默认取 `.env` 的 `N_CANDIDATES`（当前 **3**，每帖 3 次 LLM 调用），命令行可覆盖。
 - `--no-sync`：跳过 `notes_written` 对账（省一次 API 调用，正常不要加）。
-- 每次运行结束打印当日配额用量、审计日志路径与累计 token；单价未配置时明确显示
+- 每次运行结束打印当日配额用量、**领奖资格线状态（week k/8 · n/100、节奏/断更/cap 预警）**、
+  审计日志路径与累计 token；单价未配置时明确显示
   `prices NOT set`，不输出猜测的美元金额。
 
 **两个 provider 的能力边界不可混为一谈**：
@@ -219,3 +223,26 @@ notes for submission`。因此不要对单条草稿给逐条修改意见，也�
 不训练/微调任何 foundation 或 frontier model，只做统计聚合；全流程自动化，无 per-note
 人工介入；每帖一条 note，1–280 字符且含可访问来源 URL；领奖需 8 周中 ≥6 周每周 ≥100 条
 + 开源 + 含成本报告。
+
+## 十、结论边界
+
+本工程产出的是**带来源的 note 草稿与可复核的聚合统计**，不是通用事实核查结论：
+
+- **不保证单条 note 达到 CRH**。`evaluate_note` 返回的是 API 分数，官方未定义阈值、
+  范围或正负含义；`-1.5` 只是本账号在 8 个真实样本上的校准值，换账号必须重测。
+- **选贴器指标只在「写过 note 的 feed 帖」交集上成立**（真实样本 119,516 条），
+  不外推到全部 feed 帖——未写 note 的帖子没有 CRH 标签，不能充当反例。
+  **现选贴器（产品口径 = 连续 suggestions 计数）在真实数据上达既定判据**：时间切分
+  holdout AUC=0.6379 [95% CI 0.6294–0.6466]、Top-500 lift=2.177 [95% CI 1.891–2.473]
+  （n=35,855），样本内 AUC=0.6273 / lift=2.384；等权 baseline 在同一 holdout 上
+  AUC=0.5000 / lift=1.140 [95% CI 0.775–1.231]。连跑两次输出逐位一致（并列分数按
+  「最早曝光 + tid」排序）。**已废弃的二值口径**（`2×(sugg>0)+1×(src>0)`）样本外只有
+  AUC=0.5578 [0.5504–0.5649] / lift=1.185 [0.964–1.435]，仅作改进来源对照，
+  不得用它代替产品结论。离线达标不等于计分期实测，仍不得据此声称 CRH 提升。
+- **样本外结论以 holdout 为准**：按最早曝光时间切分的前后段不重叠；若 holdout 的
+  AUC / Top-500 lift 不达判据，或与样本内结论翻转（FLIP），样本内的有效性结论
+  不外推。等权 baseline 的 AUC 恒为 0.5、lift 期望为 1.0，用来判定是否真的优于随机。
+- **provider 能力不可混用**：open-weight 档不真联网，不得用其生成带 URL 的 note；
+  只有具备检索能力的 provider 可走联网路径。
+- **配额与准入按官方硬上限执行**：65/day 是上限而非目标。不足 50 条时的窗口分母、
+  日界时区、撤回对窗口的影响官方未写明，代码取保守口径，不把这些未核实项写成结论。

@@ -14,6 +14,10 @@ from unittest import mock
 
 os.environ.setdefault("QWEN_API_KEY", "sk-test-not-a-real-key")
 
+# 直接以 `python src/offline/verify_qwen.py` 运行时，sys.path[0] 是 src/offline，
+# 而 note_writer 包在 src 下；不补这一行就 ModuleNotFoundError（曾经实际挂过）。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 results = []
 
 
@@ -74,6 +78,7 @@ os.environ.pop("QWEN_OFFLINE", None)
 
 # 4b) main._provider_model 记账必须用真实模型名，不能默认 grok-4.3
 import main as main_mod
+
 os.environ["LLM_PROVIDER"] = "qwen"
 os.environ["QWEN_MODEL"] = "qwen-plus"
 check("qwen 记账模型名正确", main_mod._provider_model() == ("qwen", "qwen-plus"))
@@ -81,13 +86,32 @@ os.environ["QWEN_MODEL"] = "qwen3.6-35b-a3b"
 check("qwen open-weight 记账正确", main_mod._provider_model() == ("qwen", "qwen3.6-35b-a3b"))
 os.environ["QWEN_MODEL"] = "qwen-plus"
 
+# 4c) openweight 是正式 bonus 路径：记账模型名与启动 key 都不能沿用 xAI。
+# 2026-11-30 真实 bug：缺分支导致 telemetry 把 qwen3.8-27b 记成 grok-4.3。
+os.environ["LLM_PROVIDER"] = "openweight"
+os.environ["OPENWEIGHT_MODEL"] = "qwen3.8-27b"
+check("openweight 记账模型名正确（不回退 grok-4.3）",
+      main_mod._provider_model() == ("openweight", "qwen3.8-27b"))
+spec = main_mod._provider_spec("openweight")
+check("openweight 启动校验用 OPENWEIGHT_API_KEY", spec[0] == "OPENWEIGHT_API_KEY")
+check("openweight key 映射与记账同源", spec[1] == "OPENWEIGHT_MODEL")
+with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight", "OPENWEIGHT_API_KEY": ""}), \
+     mock.patch("main.shutil.which", return_value="/usr/bin/true"), \
+     mock.patch("main.os.path.isfile", return_value=True):
+    try:
+        main_mod._check_setup()
+        check("openweight 缺 key 时拒绝启动", False)
+    except SystemExit as exc:
+        check("openweight 缺 key 时拒绝启动", "OPENWEIGHT_API_KEY" in str(exc))
+os.environ["LLM_PROVIDER"] = "qwen"
+
 # 5) 非法 JSON 必须抛错（fail fast，不静默返回空）
 with mock.patch("note_writer.llm_util._make_qwen_request", return_value="not json at all"):
     from note_writer.llm_util import get_grok_search_json_response
     try:
         get_grok_search_json_response("prompt", SCHEMA)
         check("非法 JSON 被拒绝", False)
-    except Exception:
+    except Exception:  # noqa: BLE001 - 验收脚本：qwen provider 异常兜底
         check("非法 JSON 被拒绝", True)
 
 passed = sum(1 for _, c in results if c)

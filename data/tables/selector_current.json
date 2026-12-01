@@ -1,0 +1,70 @@
+{
+  "generated_by": "src/offline/verify_selector_product.py",
+  "cache": "D:\\桌面\\Writing Agents for Community Notes\\note-writer\\data\\cache\\holdout_samples.json",
+  "K": 500,
+  "base_rate": 0.13507181704085902,
+  "boundary": 1792962847523,
+  "rows": [
+    {
+      "label": "product(n_sugg 连续)",
+      "train_n": 83661,
+      "holdout_n": 35855,
+      "boundary": 1792962847523,
+      "dropped": 0,
+      "train_auc": 0.6272690554980466,
+      "train_lift": 2.3836699096594858,
+      "holdout_auc": 0.6379003003080422,
+      "auc_ci": [
+        0.6293996140670324,
+        0.6466190156319206
+      ],
+      "holdout_lift": 2.176619863720834,
+      "lift_ci": [
+        1.8906035015447995,
+        2.4727586206896555
+      ],
+      "topk_extra": {
+        "top100": 2.147005988023952,
+        "top1000": 2.376513524674788
+      },
+      "n_stat": 35855,
+      "pass": true
+    },
+    {
+      "label": "legacy(二值化对照)",
+      "train_n": 83661,
+      "holdout_n": 35855,
+      "boundary": 1792962847523,
+      "dropped": 0,
+      "train_auc": 0.5484048562020005,
+      "train_lift": 1.3953189715079917,
+      "holdout_auc": 0.5577734038543265,
+      "auc_ci": [
+        0.5503641157820096,
+        0.5648646425741481
+      ],
+      "holdout_lift": 1.1845550278752839,
+      "lift_ci": [
+        0.9638440860215054,
+        1.4350969355847405
+      ],
+      "topk_extra": {
+        "top100": 0.7403468924220524,
+        "top1000": 1.1697480900268429
+      },
+      "n_stat": 35855,
+      "pass": false
+    }
+  ],
+  "baseline": {
+    "auc": 0.5,
+    "lift": 1.1401342143299606,
+    "ci": [
+      0.7745323007947829,
+      1.2313991944032225
+    ],
+    "n": 35855
+  },
+  "verdict_pass": true,
+  "note": "product 口径 = main.py::selection_score（连续 n_suggestions）；legacy = 旧二值打分，仅对照"
+}

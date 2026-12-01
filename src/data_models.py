@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -9,6 +9,10 @@ class ProposedNote(BaseModel):
     post_id: str
     note_text: str
     trustworthy_sources: bool = True
+    # 可观测的来源质量（openweight 路径由检索层填），best-of-N 只作 tie-break。
+    # 默认 0/False 保证其他 provider 行为完全不变。
+    source_authority: int = 0
+    weak_sources_only: bool = False
 
 
 class MisleadingTag(str, Enum):
@@ -22,18 +26,18 @@ class MisleadingTag(str, Enum):
 
 
 class ProposedMisleadingNote(ProposedNote):
-    misleading_tags: List[MisleadingTag]
+    misleading_tags: list[MisleadingTag]
 
 
 class Media(BaseModel):
     media_key: str
     media_type: str
-    url: Optional[str] = None
-    preview_image_url: Optional[str] = None
-    height: Optional[int] = None
-    width: Optional[int] = None
-    duration_ms: Optional[int] = None
-    view_count: Optional[int] = None
+    url: str | None = None
+    preview_image_url: str | None = None
+    height: int | None = None
+    width: int | None = None
+    duration_ms: int | None = None
+    view_count: int | None = None
 
 
 class Post(BaseModel):
@@ -41,23 +45,27 @@ class Post(BaseModel):
     author_id: str
     created_at: datetime
     text: str
-    media: List[Media]
+    media: list[Media]
 
 
 class PostWithContext(BaseModel):
     post: Post
-    quoted_post: Optional[Post] = None
-    in_reply_to_post: Optional[Post] = None
+    quoted_post: Post | None = None
+    in_reply_to_post: Post | None = None
     # From the note requests on this post (un-vetted user input). Not yet used by the note writer.
     # note_request_suggestions: [{"suggestion_id": str, "suggestion": str}]
-    note_request_suggestions: List[Dict[str, Any]] = []
+    note_request_suggestions: list[dict[str, Any]] = []
     # suggested_source_links_with_counts: [{"url": str, "count": str}]
-    suggested_source_links_with_counts: List[Dict[str, Any]] = []
+    suggested_source_links_with_counts: list[dict[str, Any]] = []
 
 
 class NoteResult(BaseModel):
-    note: Optional[ProposedMisleadingNote] = None
-    refusal: Optional[str] = None
-    error: Optional[str] = None
-    post: Optional[PostWithContext] = None
-    context_description: Optional[str] = None
+    note: ProposedMisleadingNote | None = None
+    refusal: str | None = None
+    error: str | None = None
+    post: PostWithContext | None = None
+    context_description: str | None = None
+    # 可观测的来源质量（openweight 路径由检索层填）；仅作候选排序次级键与
+    # 诊断，不参与 gate。默认 0 / False 保证其他 provider 行为不变。
+    source_authority: int = 0
+    weak_sources_only: bool = False
