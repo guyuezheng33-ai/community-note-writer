@@ -183,12 +183,15 @@ uv sync
 
 ## 七、未解决 / 需决策
 
-1. **open-weight bonus**：表单选「不」，不锁死。官网 `Teams declare model size before
-   official scoring starts, and can change to larger models at any time` → 改小须在
-   **12/12 计分期开始前**声明。qualifying 期间用 ≤50B 开源模型做 `evaluate_note` A/B，
-   用数据决定，不拍脑袋。未核实点：「open-weight 模型通过托管 API 调用」是否满足
-   `using an open-weight model`（官网只说 open-weight，未说必须 self-host），若要争取须
-   邮件 `noteagents@googlegroups.com` 确认。
+1. **open-weight bonus（2026-12-01 口径已更新）**：当前正式配置已切到 openweight 支线
+   主模型 `qwen3.8-27b`（Dense，总参数=激活参数=27B，同时满足 ≤50B total 与
+   ≤50B active 两档）。注册表单该题 `Do you plan to qualify for a model size bonus prize?`
+   **应选 `Yes, with <50B total parameters (e.g. ... Qwen3.8-27B)`**——该选项原文直接点名
+   了本模型；官方说明 `You can change any election before the official scoring period begins`。
+   旧的「表单选不」是 11-19 未定模型时的历史建议，已废弃，勿照此填写。
+   未核实点：「open-weight 模型通过托管 API 调用」是否满足 `using an open-weight model`
+   （官网只说 open-weight，未说必须 self-host），若要争取须邮件
+   `noteagents@googlegroups.com` 确认。
 2. **`MIN_CLAIM_SCORE` 阈值**：官方未公布「多少分算 high」；本账号已实测校准为 -1.5
    （见第五节），但**换账号仍须重测**——好 note 绝对分因帖而异，不可照搬。
 3. **L5 反馈闭环**：`scoring_status` 结构已确认（Helpful/NotHelpful/Somewhat 计数 + rating
