@@ -45,7 +45,7 @@ from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
 from note_writer.gate import gate
 from note_writer.write_note import research_post_and_write_note
-from ops import eligibility, quota, telemetry
+from ops import eligibility, post_age, quota, telemetry
 
 # load_dotenv() without an argument relies on a caller frame; give it an
 # absolute path so config also works when main() is imported by a test.
@@ -444,6 +444,15 @@ def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
         return
 
     posts = _rank_posts(posts)
+    # 12/12 live 期可选时效护栏（默认关闭，test-mode 期无影响）：官方 tips
+    # 建议只给 <8h 的帖写 note。排序已完成，这里只做剔除，不改 selection_score、
+    # gate、阈值或 ClaimOpinion 口径。env MAX_POST_AGE_HOURS>0 才生效。
+    age_limit = post_age.max_age_hours_from_env()
+    if age_limit > 0:
+        posts, dropped_age = post_age.filter_by_age(posts, age_limit)
+        print(f"Post-age guard: dropped {dropped_age} posts older than {age_limit}h")
+        _log(ctx, "run", "-", decision="age_filter",
+             dropped=dropped_age, max_age_hours=age_limit)
     # Coverage-first Top-K：主指标是 CRH 总数，配额内把最有希望的帖子写满，
     # 而不是 fetch 多少写多少。剩余名额 = 当日上限 - 已提交（UTC 日界）。
     remaining = max(0, quota.effective_cap() - quota.daily_count(state, quota.utc_day()))
