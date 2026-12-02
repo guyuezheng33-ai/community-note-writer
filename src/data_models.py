@@ -46,6 +46,10 @@ class Post(BaseModel):
     created_at: datetime
     text: str
     media: list[Media]
+    # Observation only. Populated when the feed request includes
+    # public_metrics; never read by selection_score, gate or any threshold.
+    # Defaults to None so older feeds/datasets parse unchanged.
+    engagement: dict[str, int] | None = None
 
 
 class PostWithContext(BaseModel):

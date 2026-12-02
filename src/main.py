@@ -364,8 +364,11 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
             quota.commit(state, post_id)
         lines.append(f"\n*SUCCESSFULLY SUBMITTED NOTE*  id={note_id}\n")
         print("".join(lines) + "\n")
+        # Engagement is observation-only telemetry: attached to the submitted
+        # event for later CRH correlation. Never read back into selection/gate.
         _log(ctx, "submit", post_id, decision="submitted", note_id=note_id,
-             claim_score=g.claim_opinion_score, test_mode=test_mode)
+             claim_score=g.claim_opinion_score, test_mode=test_mode,
+             engagement=getattr(post.post, "engagement", None))
         return ("submitted", "")
     except Exception as exc:  # noqa: BLE001 - 报告生成外围兜底，避免单条坏数据中断
         with lock:

@@ -20,7 +20,7 @@ def _fetch_posts_eligible_for_notes(
         "/2/notes/search/posts_eligible_for_notes"
         f"?test_mode={'true' if test_mode else 'false'}"
         f"&max_results={max_results}"
-        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,suggested_source_links_with_counts"
+        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,suggested_source_links_with_counts,public_metrics"
         "&expansions=attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
         "&media.fields=alt_text,duration_ms,height,media_key,preview_image_url,public_metrics,type,url,width,variants"
     )
@@ -44,12 +44,25 @@ def _parse_individual_post(item: dict, media_by_key: dict[str, dict]) -> Post:
     if note_tweet_text:
         text = note_tweet_text
 
+    # Observation only: keep the raw integer counts as returned by the API.
+    # The live endpoint returns `retweet_count` although its schema documents
+    # `repost_count`, so do not rename or normalise fields here. Missing or
+    # malformed metrics degrade to None and never affect selection/gating.
+    engagement: dict[str, int] | None = None
+    raw_metrics = item.get("public_metrics")
+    if isinstance(raw_metrics, dict):
+        engagement = {
+            k: v for k, v in raw_metrics.items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+        } or None
+
     post = Post(
         post_id=item["id"],
         author_id=item["author_id"],
         created_at=datetime.fromisoformat(item["created_at"]),  # FURB162: fromisoformat 原生支持 Z（Python 3.11+）
         text=text,
         media=media_objs,
+        engagement=engagement,
     )
     return post
 

@@ -96,5 +96,12 @@ a dollar figure. With prices unset, the reported cost is `None` — never a gues
 - The pipeline is fully automated: no human writes, edits, or selects individual notes.
   Never send per-note feedback that changes a specific submission.
 - One note per post; 1–280 characters excluding URLs; at least one working source URL.
-- Model: Grok via the xAI API (declared; not claiming the open-weight bonus). The DeepSeek
-  provider exists only for offline pipeline validation and refuses to fabricate sources.
+- Model: open-weight `qwen3.8-27b` (Dense 27B, total = active) via the DashScope
+  OpenAI-compatible endpoint — this is the active submission path and the declared
+  ≤50B bonus branch. Grok/xAI and DeepSeek remain available as alternative providers
+  but are not the submitted configuration. See `AI_DISCLOSURE.md` for the model-size audit.
+- Engagement counts (`public_metrics`: likes, reposts, impressions, ...) are fetched
+  as **observation-only telemetry** and attached to submitted events. They are never
+  read by `selection_score`, any gate, or any threshold. The live endpoint returns
+  `retweet_count` (its schema documents `repost_count`), so field names are preserved
+  verbatim; malformed or missing metrics degrade to `None` without changing behaviour.
