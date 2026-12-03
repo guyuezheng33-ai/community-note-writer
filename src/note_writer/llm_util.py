@@ -212,15 +212,37 @@ HARD CONSTRAINTS:
 
 
 def _parse_json_object(raw: str) -> dict:
-    """从可能带 markdown fence 的文本里解析出唯一的 JSON 对象。"""
+    """从模型输出里解析出第一个完整的 JSON 对象。
+
+    纯格式容错：模型偶尔会在 JSON 后拼接解释文字、连续输出两个对象，或用
+    Anthropic 的 {"type":"text","text":"<json>"} 包装。这些都只是格式噪声，
+    第一个完整 JSON 对象才是真实答案。本函数不改变任何下游判据（gate/阈值/
+    排序/选择），只把本来会被误判为失败的有效回答恢复出来。
+
+    仍拒绝：完全没有对象、非对象值、对象被截断（无完整闭合）。
+    """
     text = (raw or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise Exception(f"Model did not return a JSON object: {text[:300]}")  # noqa: TRY002 - 模型未返回 JSON，沿用通用异常契约
-    parsed = json.loads(text[start : end + 1])
-    if not isinstance(parsed, dict):
-        raise TypeError("Model returned JSON that is not an object")
+
+    def _first_object(s: str):
+        start = s.find("{")
+        if start < 0:
+            return None
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(s[start:])
+        except (ValueError, json.JSONDecodeError):
+            return None
+        return obj if isinstance(obj, dict) else None
+
+    parsed = _first_object(text)
+    if parsed is None:
+        raise ValueError(f"Model did not return a JSON object: {text[:300]}")
+
+    # Anthropic 文本块包装：{"type":"text","text":"<json string>"} → 解内层。
+    if set(parsed.keys()) <= {"type", "text"} and isinstance(parsed.get("text"), str):
+        inner = _first_object(parsed["text"])
+        if inner is not None:
+            return inner
     return parsed
 
 
