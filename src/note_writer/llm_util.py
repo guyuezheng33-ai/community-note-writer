@@ -480,6 +480,50 @@ def openweight_rewrite_vague_note(prompt: str, schema: dict, prev_note: str) -> 
     return _parse_json_object(_make_openweight_request(payload))
 
 
+_URL_HALLUCINATION_FEEDBACK = """=== SELF-CHECK: FABRICATED URL DETECTED ===
+A deterministic check found URLs in your draft that were NOT in the provided
+sources. You have no live web access — you must copy URLs verbatim from the
+"Source links suggested by note requesters" section, never repair, guess, or
+shorten a slug. A fabricated link returns 404 and discards the whole note.
+
+Your previous draft (do NOT repeat the fabricated URL):
+{prev}
+
+Rewrite using ONLY the exact URLs listed in the provided sources:
+1. Copy a URL character-for-character from the source section verbatim.
+2. Keep the same concrete correction and facts; do NOT invent anything.
+3. If none of the provided URLs supports a concrete correction, return
+   decision = "NOT ENOUGH EVIDENCE" instead of inventing a link.
+4. Keep <=280 characters excluding URLs, neutral tone, M-class only.
+"""
+
+
+def openweight_rewrite_fabricated_url(prompt: str, schema: dict, prev_note: str) -> dict:
+    """openweight 专用：note 引用了注入来源之外的 URL 时定向重写一次。
+
+    纯格式纠错（把编造链接换成 verbatim 真实链接），gate/阈值/排序判据零改动。
+    重写仍走同一离线 override，且调用方会再次做 URL 白名单校验，不通过则保留
+    原文由 gate 正常拒绝——绝不因为重写而放宽。
+    """
+    feedback = _URL_HALLUCINATION_FEEDBACK.format(prev=(prev_note or "")[:500])
+    payload = {
+        "model": _OPENWEIGHT_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": _DEEPSEEK_SYSTEM
+                + "\nRequired JSON schema (informative, not enforced by the API):\n"
+                + json.dumps(schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": feedback + "\n" + _OPENWEIGHT_OVERRIDE + prompt},
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1400,
+        "temperature": 0.2,
+    }
+    return _parse_json_object(_make_openweight_request(payload))
+
+
 def get_grok_search_json_response(
     prompt: str,
     schema: dict,
