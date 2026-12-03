@@ -440,10 +440,21 @@ def research_urls(
     factcheck_enabled = os.getenv("FACTCHECK_QUERY", "true").strip().lower() not in (
         "false", "0", "no",
     )
+    # 2026-12-04: factcheck/site 增量来源用原始 web_query 做相关性校验，剔除
+    # "domain 权威但内容无关"的假证据（真实案例：BTC 帖注入 Madrid/FBI/911
+    # factcheck，模型因证据不支持而正确拒答）。开关可回滚；主 web_query 来源
+    # 不过滤，避免误杀。gate 判据零改动，只减少明显无关的注入。
+    rel_filter = os.getenv("RELEVANCE_FILTER_INCREMENTAL", "true").strip().lower() not in (
+        "false", "0", "no",
+    )
     if factcheck_enabled:
+        from note_writer.search_providers import is_relevant as _is_relevant
+
         fc_query = web_query + " fact check"
         for s in web_search_sources(fc_query, web_fetch=web_fetch):
             if s.url not in {x.url for x in found_src}:
+                if rel_filter and not _is_relevant(s, web_query):
+                    continue
                 found_src.append(s)
         reasons.append("factcheck_query done")
 
@@ -455,6 +466,8 @@ def research_urls(
             sq = site_probe_query(web_query)
             for s in web_search_sources(sq, web_fetch=web_fetch):
                 if s.url not in {x.url for x in found_src}:
+                    if rel_filter and not _is_relevant(s, web_query):
+                        continue
                     found_src.append(s)
             reasons.append("site_probe done")
 
