@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 
 from cnapi.xurl_util import run_xurl
@@ -28,7 +29,14 @@ def _fetch_posts_eligible_for_notes(
         "xurl",
         path,
     ]
-    return run_xurl(cmd)
+    # 取帖是幂等 GET：2026-12-04 一次瞬时非零退出直接打崩整批且无重试。
+    # 这里启用有限重试；submit/withdraw 等写操作绝不传 retries。
+    # 默认 2 次重试，XURL_FETCH_RETRIES 可调；解析失败仍原样抛出，不伪造数据。
+    try:
+        retries = max(0, int(os.getenv("XURL_FETCH_RETRIES", "2")))
+    except ValueError:
+        retries = 2
+    return run_xurl(cmd, retries=retries, verbose_if_failed=True)
 
 def _parse_individual_post(item: dict, media_by_key: dict[str, dict]) -> Post:
     media_objs: list[Media] = []

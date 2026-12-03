@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from typing import Any
 
 
@@ -31,25 +32,46 @@ def resolve_xurl() -> str:
     return found or "xurl"
 
 
-def run_xurl(cmd: list[str], verbose_if_failed: bool = False) -> dict[str, Any]:
+def run_xurl(
+    cmd: list[str],
+    verbose_if_failed: bool = False,
+    retries: int = 0,
+    backoff: float = 0.5,
+) -> dict[str, Any]:
     """
     Run `xurl` and return its JSON stdout as a Python dict.
     On Windows the leading "xurl" is resolved to a native executable.
+
+    ``retries`` only retries on ``CalledProcessError`` (transient API/network
+    failures). Default 0 keeps every existing call site's behaviour identical.
+    Callers MUST only pass retries>0 for idempotent GET requests — never for
+    note submission or withdrawal, where a retry could duplicate a write.
+    ``backoff`` is injectable so tests never sleep in real time.
     """
     resolved = list(cmd)
     if resolved and resolved[0] == "xurl":
         resolved[0] = resolve_xurl()
-    try:
-        completed = subprocess.run(resolved, check=True, text=True, capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        if verbose_if_failed:
-            print(exc.stderr)
-            print(f"\n[ xurl failed with exit code {exc.returncode} ]", flush=True)
-            if exc.stdout:
-                print("── stdout ──")
-                print(exc.stdout, end="", flush=True)
-            if exc.stderr:
-                print("── stderr ──")
-                print(exc.stderr, end="", flush=True)
-        raise
-    return json.loads(completed.stdout)
+    attempts = max(1, retries + 1)
+    last_exc: subprocess.CalledProcessError | None = None
+    for attempt in range(attempts):
+        try:
+            completed = subprocess.run(resolved, check=True, text=True, capture_output=True)
+            return json.loads(completed.stdout)
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            if verbose_if_failed:
+                print(exc.stderr)
+                print(f"\n[ xurl failed with exit code {exc.returncode} "
+                      f"(attempt {attempt + 1}/{attempts}) ]", flush=True)
+                if exc.stdout:
+                    print("── stdout ──")
+                    print(exc.stdout, end="", flush=True)
+                if exc.stderr:
+                    print("── stderr ──")
+                    print(exc.stderr, end="", flush=True)
+            if attempt + 1 < attempts:
+                time.sleep(backoff * (2 ** attempt))
+                continue
+            raise
+    assert last_exc is not None  # unreachable; keeps type checkers happy
+    raise last_exc
