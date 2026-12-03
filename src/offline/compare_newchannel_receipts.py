@@ -14,6 +14,7 @@
 
 import argparse
 import json
+import math
 import os
 import sys
 from collections import Counter
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from check_scores import get_all_test_notes_written
 
 MIN_N = 10  # 低于此样本量只报观测值，不判"提升"
+ALPHA = 0.05  # 双尾 Fisher 显著性阈值，预先写死，不得为凑结论放宽
 
 
 def _bucket(note: dict) -> str | None:
@@ -31,6 +33,40 @@ def _bucket(note: dict) -> str | None:
         if o.get("evaluator_type") == "ClaimOpinion":
             return o.get("evaluator_score_bucket")
     return None
+
+
+def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
+    """Double-sided Fisher exact test via the hypergeometric distribution.
+
+    Table layout (rows = batch, cols = High / not-High)::
+
+                High   not-High
+        new      a       b
+        old      c       d
+
+    Pure standard library (:func:`math.comb`); no scipy dependency. Returns the
+    two-sided p-value = sum of probabilities of all tables whose probability is
+    <= the observed table's probability (the standard "small p" definition).
+    """
+    n = a + b + c + d
+    row_new = a + b
+    col_high = a + c
+    if n == 0 or row_new == 0 or row_new == n or col_high == 0 or col_high == n:
+        return 1.0  # degenerate table: no evidence of association
+
+    def pmf(x: int) -> float:
+        # x = new-batch High count; margins fixed under the null.
+        return (
+            math.comb(col_high, x)
+            * math.comb(n - col_high, row_new - x)
+            / math.comb(n, row_new)
+        )
+
+    lo = max(0, row_new - (n - col_high))
+    hi = min(col_high, row_new)
+    observed = pmf(a)
+    # tolerance keeps the observed table itself in the sum despite float error
+    return min(1.0, sum(pmf(x) for x in range(lo, hi + 1) if pmf(x) <= observed + 1e-12))
 
 
 def compare(notes: list[dict], new_run_ids: set[str], new_date: str | None) -> dict:
@@ -64,29 +100,55 @@ def compare(notes: list[dict], new_run_ids: set[str], new_date: str | None) -> d
 
     old_s, new_s = summarize(old), summarize(new)
     verdict = "insufficient"
+    p_value: float | None = None
+    significant = False
     if old_s["n_scored"] >= MIN_N and new_s["n_scored"] >= MIN_N:
         if new_s["high_rate"] is None or old_s["high_rate"] is None:
             verdict = "insufficient"
-        elif new_s["high_rate"] > old_s["high_rate"]:
-            verdict = "higher_observed"
-        elif new_s["high_rate"] < old_s["high_rate"]:
-            verdict = "lower_observed"
         else:
-            verdict = "equal_observed"
+            # High vs not-High, 2x2 table: statistical test must use COUNTS,
+            # not rates (rates discard n and would call 80%(n=5) "significant").
+            a = new_s["high"]
+            b = new_s["n_scored"] - a
+            c = old_s["high"]
+            d = old_s["n_scored"] - c
+            p_value = fisher_exact_two_sided(a, b, c, d)
+            significant = p_value < ALPHA
+            if not significant:
+                # n may clear MIN_N yet the observed gap be pure noise.
+                verdict = "not_significant"
+            elif new_s["high_rate"] > old_s["high_rate"]:
+                verdict = "higher_significant"
+            elif new_s["high_rate"] < old_s["high_rate"]:
+                verdict = "lower_significant"
+            else:
+                verdict = "equal_significant"  # pragma: no cover - p<alpha & equal rate is impossible
+
+    if verdict == "insufficient":
+        caveat = "样本不足，只报观测值，不判定提升"
+    elif verdict == "not_significant":
+        caveat = (
+            f"样本量虽达 MIN_N，但差异不显著 (Fisher p={p_value:.4f} >= {ALPHA})，"
+            "观测差异不能作为质量提升结论"
+        )
+    else:
+        caveat = (
+            f"差异显著 (Fisher p={p_value:.4f} < {ALPHA})，"
+            "仍需官方计分期 live 回执最终判定"
+        )
 
     return {
         "scope": "ClaimOpinion only (HarassmentAbuse/UrlValidity excluded by design)",
         "new_run_ids": sorted(new_run_ids),
         "new_date": new_date,
         "min_n_for_verdict": MIN_N,
+        "alpha": ALPHA,
         "old_batch": old_s,
         "new_batch": new_s,
+        "fisher_p_two_sided": round(p_value, 6) if p_value is not None else None,
+        "significant": significant,
         "verdict": verdict,
-        "caveat": (
-            "样本不足，只报观测值，不判定提升"
-            if verdict == "insufficient"
-            else "观测差异，需官方计分期回执最终判定"
-        ),
+        "caveat": caveat,
     }
 
 
@@ -130,6 +192,8 @@ def main() -> None:
             f"{name}: n_total={s['n_total']} n_scored={s['n_scored']} "
             f"High={s['high']} Medium={s['medium']} Low={s['low']} High_rate={rate}"
         )
+    p = out["fisher_p_two_sided"]
+    print(f"Fisher two-sided p={p if p is not None else 'n/a'}  significant={out['significant']} (alpha={ALPHA})")
     print(f"verdict={out['verdict']}  caveat={out['caveat']}")
 
 
