@@ -98,6 +98,26 @@ class ProviderParsing(unittest.TestCase):
             "Musk trillionaire",
         ))
 
+    def test_generic_time_amount_words_do_not_make_unrelated_source_relevant(self):
+        # 2026-12-04 real false positive: a BTC-dormant-wallet post produced
+        # web_query "... activated after years address"; an unrelated Madrid
+        # factcheck URL "...cleared-up-after-spanish-elections..." matched
+        # ONLY via the generic word "after" and was injected as evidence.
+        query = "BTC billion USD activated after years address"
+        unrelated = SourceItem(
+            url="https://leadstories.com/hoax-alert/2026/12/fact-check-video-"
+                "does-not-show-madrid-encampment-being-cleared-up-after-spanish-"
+                "elections-in-2026.html",
+            title="fact check video does not show madrid encampment",
+        )
+        self.assertFalse(is_relevant(unrelated, query))
+        # Genuinely related sources must still pass.
+        self.assertTrue(is_relevant(
+            SourceItem(url="https://coinfomania.com/reactivated-btc-address-after-15-9-years",
+                       title="Reactivated BTC Address After 15.9 Years Raises Questions"),
+            query,
+        ))
+
     def test_empty_query_does_not_kill_sources(self):
         self.assertTrue(is_relevant(SourceItem(url="https://a.example/x"), ""))
 

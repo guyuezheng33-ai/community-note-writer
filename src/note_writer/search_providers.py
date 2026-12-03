@@ -130,6 +130,13 @@ _QUERY_STOP = {
     "how", "what", "when", "where", "who", "why", "about", "your", "you", "they",
     "breaking", "exclusive", "urgent", "just", "now", "really", "very", "today",
     "fact", "check", "site", "com", "https", "http", "www",
+    # 2026-12-04: 泛时间/金额词在 URL slug 里极常见，单独命中会造成假相关。
+    # 真实案例：BTC 帖 web_query 含 "after years"，一条无关的 Madrid factcheck
+    # URL "...cleared-up-after-spanish-elections..." 仅靠 "after" 通过相关性
+    # 校验被注入，模型因证据不相关而正确拒答。剔除这些词不影响真正相关的
+    # 来源（仍靠 btc/address/activated 等领域词命中）。
+    "after", "years", "year", "billion", "million", "usd", "dollars", "percent",
+    "amount", "ago", "old", "new", "latest", "update", "says", "said",
 }
 
 
