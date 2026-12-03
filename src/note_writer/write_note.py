@@ -343,6 +343,27 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
                     note_text = rtext
             except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
                 pass
+    # URL 幻觉定向重写：openweight 27B 偶尔把注入的真实 URL "修正"成一个
+    # 看起来合理但 404 的 slug（真实案例：auth=37 仍编造 aljazeera 死链，
+    # 被 URL gate 正确拒绝、整条 note 丢弃）。检测 note 里不在注入来源白名单
+    # 的 URL，命中则带纠正反馈重写一次；重写后必须仍通过白名单校验才采用，
+    # 否则保留原文由 gate 正常拒绝——绝不放宽任何 gate 判据。
+    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight" and \
+            os.getenv("URL_HALLUCINATION_REWRITE", "true").strip().lower() not in ("false", "0", "no"):
+        from note_writer.text_features import hallucinated_urls
+        if hallucinated_urls(note_text, desc):
+            try:
+                from note_writer.llm_util import openweight_rewrite_fabricated_url
+                rewritten = openweight_rewrite_fabricated_url(
+                    _get_prompt_for_note_writing(desc, fewshot), NOTE_RESPONSE_SCHEMA, note_text,
+                )
+                rdecision = rewritten.get("decision")
+                rtext = rewritten.get("note_text")
+                if rdecision == "WRITE NOTE" and isinstance(rtext, str) and rtext.strip() \
+                        and not hallucinated_urls(rtext, desc):
+                    note_text = rtext
+            except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
+                pass
     return NoteResult(
         post=post_with_context,
         note=ProposedMisleadingNote(

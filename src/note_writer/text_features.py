@@ -19,6 +19,34 @@ VAGUE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_URL_TOKEN_RE = re.compile(r"https?://[^\s\]\)>\"'，。；]+", re.IGNORECASE)
+
+
+def _norm_url(u: str) -> str:
+    """Normalise only trailing punctuation / fragment; never alter the slug."""
+    u = (u or "").strip().rstrip(".,;:!?)>")
+    u = u.split("#", 1)[0]
+    return u.rstrip("/")
+
+
+def hallucinated_urls(note_text: str, context_text: str | None) -> list[str]:
+    """URLs cited by the note that were NOT literally provided in context.
+
+    openweight models have no live web access; the only legitimate URLs are the
+    ones injected into the post description by research. A URL in the note that
+    does not appear verbatim in context is a fabrication (27B models sometimes
+    "repair" a slug into a plausible-but-dead link, e.g. a 404). This is a
+    deterministic detector used only to trigger ONE rewrite attempt; it does
+    not change any gate verdict. If context is empty, return [] (no whitelist
+    to compare against) so non-openweight / no-research paths are unaffected.
+    """
+    if not context_text:
+        return []
+    allowed = {_norm_url(u) for u in _URL_TOKEN_RE.findall(context_text)}
+    if not allowed:
+        return []
+    return [u for u in _URL_TOKEN_RE.findall(note_text or "") if _norm_url(u) not in allowed]
+
 
 def correction_signal(text: str) -> int:
     """候选排序信号：明确纠错 > 中性 > 空泛否定。范围 {-1, 0, 1}。

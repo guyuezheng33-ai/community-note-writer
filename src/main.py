@@ -228,7 +228,12 @@ def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
              input_tokens=lu.LAST_USAGE.get("input_tokens"),
              output_tokens=lu.LAST_USAGE.get("output_tokens"),
              note_text=(result.note.note_text if result.note else None),
-             refusal=(result.refusal if result.refusal else None))
+             refusal=(result.refusal if result.refusal else None),
+             # 可观测性：error 文本与来源质量此前完全没落盘，导致 6 条 error
+             # 的真实原因、44 条拒答的来源覆盖都无法诊断。纯记录，不改判据。
+             error=(result.error if decision == "error" else None),
+             source_authority=result.source_authority,
+             weak_sources_only=result.weak_sources_only)
         if first is None:
             first = result
         if result.note:
