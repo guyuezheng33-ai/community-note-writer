@@ -279,8 +279,12 @@ def main():
          mock.patch.object(m, "submit_note", side_effect=RuntimeError("boom")):
         outcome = m._worker(SimpleNamespace(post=SimpleNamespace(post_id="p1")),
                             dry_run=False, test_mode=True, ctx=wctx)
+    # 2026-12-05 改造三：提交失败的 outcome 由 "error" 改为 "rejected"（带 kind/status 记账），
+    # 本检查的语义不变：失败不记成功、预留被释放、拒绝被记账。
     check("提交失败时释放配额预留（不吞掉名额）",
-          outcome[0] == "error" and "p1" not in st.reserved, f"reserved={st.reserved}")
+          outcome[0] == "rejected" and "p1" not in st.reserved and "p1" not in st.seen
+          and len(st.rejections.get(quota.utc_day(), [])) == 1,
+          f"outcome={outcome} reserved={st.reserved}")
 
     # attempted: refused/gated posts excluded from future feeds without
     # contaminating the submitted-only idempotency set.

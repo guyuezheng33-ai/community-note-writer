@@ -10,6 +10,7 @@ results, prints one block per note, then a count of score buckets per evaluator.
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -20,13 +21,14 @@ import dotenv
 from cnapi.xurl_util import run_xurl
 
 
-def get_all_test_notes_written() -> list[dict]:
+def get_all_test_notes_written(test_mode: bool = True) -> list[dict]:
+    """test_mode=False 查 live（计分期）note；默认行为不变。"""
     notes: list[dict] = []
     pagination_token = None
     while True:
         path = (
             "/2/notes/search/notes_written"
-            "?test_mode=true"
+            f"?test_mode={'true' if test_mode else 'false'}"
             "&max_results=100"
             "&note.fields=id,info,status,test_result"
         )
@@ -71,11 +73,17 @@ if __name__ == "__main__":
     dotenv.load_dotenv()
     parser = argparse.ArgumentParser(description="Show evaluator scores for test-mode notes.")
     parser.add_argument("--json", action="store_true", help="Print the raw notes as JSON")
+    parser.add_argument("--live", action="store_true",
+                        help="Query live (scoring-period) notes: test_mode=false. Default: test-mode notes.")
+    parser.add_argument("--out", default=None,
+                        help="With --json: write to this file as UTF-8 instead of stdout")
     args = parser.parse_args()
-    if shutil.which("xurl") is None:
+    from cnapi.xurl_util import resolve_xurl
+    xurl_bin = resolve_xurl()
+    if shutil.which(xurl_bin) is None and not os.path.isfile(xurl_bin):
         sys.exit("xurl is not installed, or its folder is not on your PATH. See step A.1 of the README.")
     try:
-        notes = get_all_test_notes_written()
+        notes = get_all_test_notes_written(test_mode=not args.live)
     except subprocess.CalledProcessError as e:
         sys.exit(
             "Could not fetch your notes. The X API said:\n"
@@ -83,7 +91,11 @@ if __name__ == "__main__":
             + "\n\nCheck that xurl is logged in (`xurl auth status`, README step A.1) and that your account is "
             "enrolled as an AI Note Writer (README step 2.2)."
         )
-    if args.json:
+    if args.json and args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(notes, fh, ensure_ascii=False, indent=2)
+        print(f"wrote {len(notes)} notes to {args.out}")
+    elif args.json:
         print(json.dumps(notes, indent=2))
     else:
         print_report(notes)

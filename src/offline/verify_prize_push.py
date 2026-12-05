@@ -65,8 +65,11 @@ def main() -> int:
         q = params.get("q", "")
         calls.append(q)
         if "site:snopes.com" in q:
+            # 夹具 URL/title 必须与实际 post 查询相关，否则会被
+            # RELEVANCE_FILTER_INCREMENTAL 正确挡掉（该过滤不因测试放宽）。
             return ('<div class="web-result"><a class="result__a" '
-                    'href="/l/?uddg=https%3A%2F%2Fwww.snopes.com%2Ffact-check%2Fy">S</a></div>')
+                    'href="/l/?uddg=https%3A%2F%2Fwww.snopes.com%2Ffact-check%2F'
+                    'el-sayed-hijab-report">Snopes on El-Sayed hijab report</a></div>')
         if q.endswith(" fact check"):
             return ""
         return ('<div class="web-result"><a class="result__a" '

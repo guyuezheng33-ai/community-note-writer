@@ -25,11 +25,15 @@ class TestRunlogPath(unittest.TestCase):
         code = "from ops.runlog import DEFAULT_LOG_PATH; print(DEFAULT_LOG_PATH)"
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC)
+        # 两端都固定 UTF-8：否则 RUNBOOK 要求的 PYTHONIOENCODING=utf-8 与中文 Windows
+        # 的 GBK 默认解码冲突，非 ASCII 路径会被解成乱码（2026-12-05 实测）。
+        env["PYTHONIOENCODING"] = "utf-8"
         out = subprocess.run(
             [sys.executable, "-c", code],
             cwd=str(SRC),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             env=env,
             check=True,
         ).stdout.strip()

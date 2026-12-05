@@ -1,0 +1,104 @@
+{
+  "generated_by": "src/offline/build_domain_prior.py",
+  "generated_utc": "2026-12-05T08:30:53Z",
+  "inputs": [
+    "noteStatusHistory-00000.zip",
+    "notes-00000.zip",
+    "notes-00001.zip",
+    "notes-00002.zip",
+    "notes-00003.zip",
+    "notes-00004.zip"
+  ],
+  "min_n": 20,
+  "m_notes_with_status": 2453424,
+  "m_notes_with_url": 2389128,
+  "m_notes_with_url_crh": 356057,
+  "global_rate": 0.149,
+  "domains_total_seen": 206634,
+  "domains_kept": 11308,
+  "p10": 0.0805,
+  "p25": 0.1163,
+  "p50": 0.164,
+  "p75": 0.2222,
+  "p90": 0.2917,
+  "low_threshold": 0.0,
+  "low_threshold_rationale": "per-domain CRH rate is topic-confounded; see lowest_large_n",
+  "lowest_large_n": [
+    {
+      "domain": "gazetadopovo.com.br",
+      "n": 2292,
+      "smoothed_rate": 0.0684
+    },
+    {
+      "domain": "pewresearch.org",
+      "n": 2249,
+      "smoothed_rate": 0.0755
+    },
+    {
+      "domain": "merriam-webster.com",
+      "n": 4139,
+      "smoothed_rate": 0.076
+    },
+    {
+      "domain": "haaretz.com",
+      "n": 2033,
+      "smoothed_rate": 0.0761
+    },
+    {
+      "domain": "dictionary.cambridge.org",
+      "n": 2010,
+      "smoothed_rate": 0.0775
+    },
+    {
+      "domain": "indianexpress.com",
+      "n": 2520,
+      "smoothed_rate": 0.0804
+    },
+    {
+      "domain": "thehindu.com",
+      "n": 3049,
+      "smoothed_rate": 0.0825
+    },
+    {
+      "domain": "share.google",
+      "n": 11224,
+      "smoothed_rate": 0.0846
+    },
+    {
+      "domain": "pbs.org",
+      "n": 4629,
+      "smoothed_rate": 0.0853
+    },
+    {
+      "domain": "politico.com",
+      "n": 4919,
+      "smoothed_rate": 0.0857
+    },
+    {
+      "domain": "un.org",
+      "n": 2772,
+      "smoothed_rate": 0.0865
+    },
+    {
+      "domain": "cbc.ca",
+      "n": 3886,
+      "smoothed_rate": 0.0897
+    },
+    {
+      "domain": "jpost.com",
+      "n": 3368,
+      "smoothed_rate": 0.0907
+    },
+    {
+      "domain": "timesofisrael.com",
+      "n": 8411,
+      "smoothed_rate": 0.0927
+    },
+    {
+      "domain": "state.gov",
+      "n": 2028,
+      "smoothed_rate": 0.0955
+    }
+  ],
+  "note": "historical public-data aggregate; NOT a measurement of this writer's CRH"
+}

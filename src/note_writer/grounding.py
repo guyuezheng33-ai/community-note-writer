@@ -24,7 +24,9 @@
 import re
 from dataclasses import dataclass, field
 
-_URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
+_URL_RE = re.compile(
+    r"https?://(?:[^\s\]\)>\"'()]|\([^\s\]\)>\"'()]*\))+", re.IGNORECASE
+)
 
 _NUM_TOKEN = re.compile(
     r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"

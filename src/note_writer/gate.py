@@ -23,7 +23,13 @@ from dataclasses import dataclass, field
 from cnapi.xurl_util import run_xurl
 from note_writer.grounding import check_note_grounding
 
-URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
+# 允许 URL 内含成对括号（维基/Ballotpedia 条目如 ..._(2026)），同时仍排除
+# markdown 的尾括号 `[text](url)`：括号内不允许空白或嵌套括号，裸 `)` 不入户。
+# 真实失败：旧正则遇 `)` 即截断，`...Initiative_(2026)` → `...Initiative_(2026`
+# → 探针 404 → 整条 note 被 URL gate 误杀。修复只还原 URL 提取，判定不变。
+URL_RE = re.compile(
+    r"https?://(?:[^\s\]\)>\"'()]|\([^\s\]\)>\"'()]*\))+", re.IGNORECASE
+)
 
 # High-confidence abusive / argumentative patterns. Deliberately narrow: a
 # false rejection of a good note costs a CRH opportunity — and the official

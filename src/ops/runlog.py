@@ -40,6 +40,26 @@ def get_logger(path: str = DEFAULT_LOG_PATH) -> logging.Logger:
     return logger
 
 
+def append(event: dict[str, Any], path: str = DEFAULT_LOG_PATH) -> None:
+    """与 emit 同一行格式（"%(asctime)s event <json>"），但每次打开-追加-关闭文件。
+
+    main.py 用它把事件镜像到与 events.jsonl 同目录的 run.log（2026-12-05）：
+    不持有文件句柄（Windows 临时目录可清理），也不会因为 logger 上挂着多个
+    路径的 handler 而把一条事件写进多份 run.log。
+    """
+    import time
+
+    target = os.path.abspath(path)
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)) + f",{int((now % 1) * 1000):03d}"
+    line = f"{stamp} event {json.dumps(event, ensure_ascii=False, default=str, sort_keys=True)}\n"
+    with open(target, "a", encoding="utf-8") as fh:
+        fh.write(line)
+
+
 def emit(event: dict[str, Any], path: str = DEFAULT_LOG_PATH) -> None:
     """Mirror one telemetry event into the human-readable run log."""
     logger = get_logger(path)

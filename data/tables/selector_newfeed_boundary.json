@@ -1,0 +1,98 @@
+{
+  "generated_by": "src/offline/reverify_selector_newfeed.py",
+  "label": "OLD FEED (pre-2026-12 eligibility) — historical batSignals cache",
+  "main_recomputed": {
+    "holdout_lift": 2.176619863720834,
+    "lift_ci": [
+      1.8906035015447995,
+      2.4727586206896555
+    ],
+    "holdout_auc": 0.6379003003080422,
+    "auc_ci": [
+      0.6293996140670324,
+      0.6466190156319206
+    ],
+    "train_n": 83661,
+    "holdout_n": 35855,
+    "boundary_ms": 1792962847523,
+    "matches_selector_current": true
+  },
+  "cache_fields": [
+    "cur",
+    "earliest",
+    "layers",
+    "n_src",
+    "n_sugg",
+    "tid",
+    "y"
+  ],
+  "new_feed_threshold_field_present": false,
+  "new_feed_recomputable": false,
+  "boundary_analysis": [
+    {
+      "pool": "holdout n_sugg>=1",
+      "n": 26084,
+      "share_of_holdout": 0.7275,
+      "base_crh_rate": 0.1522005827327097,
+      "auc": 0.644677727889988,
+      "auc_ci": [
+        0.6356796931495675,
+        0.6521899070100421
+      ],
+      "top500_lift": 1.9316614609571787,
+      "lift_ci": [
+        1.6920049517207232,
+        2.183242290748899
+      ]
+    },
+    {
+      "pool": "holdout n_sugg>=2",
+      "n": 9195,
+      "share_of_holdout": 0.2564,
+      "base_crh_rate": 0.24893964110929853,
+      "auc": 0.5696216825151378,
+      "auc_ci": [
+        0.5570703113430491,
+        0.580871993719056
+      ],
+      "top500_lift": 1.1810091743119266,
+      "lift_ci": [
+        1.0174483897605284,
+        1.3662937660119554
+      ]
+    },
+    {
+      "pool": "holdout n_sugg>=3",
+      "n": 5125,
+      "share_of_holdout": 0.1429,
+      "base_crh_rate": 0.28760975609756095,
+      "auc": 0.5351970445821241,
+      "auc_ci": [
+        0.514877553516459,
+        0.5518508807329685
+      ],
+      "top500_lift": 1.0222184531886025,
+      "lift_ci": [
+        0.8892064559515804,
+        1.157830907830908
+      ]
+    },
+    {
+      "pool": "holdout n_sugg>=5",
+      "n": 2337,
+      "share_of_holdout": 0.0652,
+      "base_crh_rate": 0.31322207958921694,
+      "auc": 0.5014814531093067,
+      "auc_ci": [
+        0.4752159290682565,
+        0.5258594833245067
+      ],
+      "top500_lift": 0.9386311475409835,
+      "lift_ci": [
+        0.8200000000000001,
+        1.0527598371777476
+      ]
+    }
+  ],
+  "extrapolation_scope": "Valid only for ranking requested posts by suggestion count inside a pool drawn like the historical feed. Not valid for: the post-2026-12 feed (higher demand threshold, smaller pool), predicting CRH counts, or this writer's own CRH rate."
+}

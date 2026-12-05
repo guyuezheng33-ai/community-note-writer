@@ -38,11 +38,26 @@ class QuotaState:
     # small eligible pool is not exhausted by re-ranking the same hard posts.
     # Separate from ``seen`` (submitted-only) to preserve idempotency semantics.
     attempted: list[str] = field(default_factory=list)
+    # --- 2026-12-05 配额退让（改造三），全部按 UTC 日分桶 ---
+    # 服务端拒绝后当日动态上限：min(effective_cap, day_caps[day])。本地 cap 看不到
+    # 服务端真实额度，只能在被拒后收紧，绝不放大。
+    day_caps: dict[str, int] = field(default_factory=dict)
+    # 服务端拒绝记账：[{ts, post_id, status, kind, detail}]
+    rejections: dict[str, list[dict]] = field(default_factory=dict)
+    # 当日连续被拒次数（成功提交清零，duplicate 不计）
+    reject_streak: dict[str, int] = field(default_factory=dict)
+    # 当日停机记录：{reason, kind, status, ts}；存在即当日不再取帖/写注/提交
+    halts: dict[str, dict] = field(default_factory=dict)
+    # test-mode 提交（仍占本地日 cap，但不计入领奖周线）
+    test_days: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         # ``reserved`` is in-flight state, deliberately NOT persisted: a crash
         # must not leave a post permanently blocked by a stale reservation.
-        return {"days": self.days, "seen": self.seen, "attempted": self.attempted}
+        return {"days": self.days, "seen": self.seen, "attempted": self.attempted,
+                "day_caps": self.day_caps, "rejections": self.rejections,
+                "reject_streak": self.reject_streak, "halts": self.halts,
+                "test_days": self.test_days}
 
     @classmethod
     def from_dict(cls, raw: dict) -> "QuotaState":
@@ -50,6 +65,11 @@ class QuotaState:
             days={str(k): list(v) for k, v in (raw.get("days") or {}).items()},
             seen=list(raw.get("seen") or []),
             attempted=list(raw.get("attempted") or []),
+            day_caps={str(k): int(v) for k, v in (raw.get("day_caps") or {}).items()},
+            rejections={str(k): list(v) for k, v in (raw.get("rejections") or {}).items()},
+            reject_streak={str(k): int(v) for k, v in (raw.get("reject_streak") or {}).items()},
+            halts={str(k): dict(v) for k, v in (raw.get("halts") or {}).items()},
+            test_days={str(k): list(v) for k, v in (raw.get("test_days") or {}).items()},
         )
 
 
@@ -74,6 +94,15 @@ def daily_count(state: QuotaState, day: str) -> int:
     return len(state.days.get(day, []))
 
 
+def today_cap(state: QuotaState, day: str | None = None, cap: int | None = None) -> int:
+    """当日真实可用上限 = min(配置 cap, 服务端拒绝后收紧的 day_caps[day])。"""
+    limit = effective_cap(cap)
+    d = day or utc_day()
+    if d in state.day_caps:
+        limit = min(limit, max(0, int(state.day_caps[d])))
+    return limit
+
+
 def can_submit(
     state: QuotaState,
     post_id: str,
@@ -82,21 +111,34 @@ def can_submit(
 ) -> tuple[bool, str]:
     """Pure decision: would submitting this post right now be allowed?"""
     day = utc_day(now)
-    limit = effective_cap(cap)
+    limit = today_cap(state, day, cap)
     if post_id in state.seen:
         return False, "duplicate_post"
-    if daily_count(state, day) >= limit:
-        return False, f"daily_cap_reached:{daily_count(state, day)}/{limit}"
+    if day in state.halts:
+        return False, f"halted_today:{state.halts[day].get('kind', '?')}"
+    if daily_count(state, day) + len(state.reserved) >= limit:
+        tag = "server_cap_reached" if day in state.day_caps and limit < effective_cap(cap) \
+            else "daily_cap_reached"
+        return False, f"{tag}:{daily_count(state, day)}/{limit}"
     return True, "ok"
 
 
-def record(state: QuotaState, post_id: str, now: datetime | None = None) -> QuotaState:
+def record(state: QuotaState, post_id: str, now: datetime | None = None,
+           test_mode: bool = False) -> QuotaState:
     """Mutate state after a SUCCESSFUL submission only."""
     day = utc_day(now)
     state.days.setdefault(day, []).append(post_id)
+    if test_mode:
+        state.test_days.setdefault(day, []).append(post_id)
     if post_id not in state.seen:
         state.seen.append(post_id)
+    state.reject_streak[day] = 0
     return state
+
+
+def live_daily_count(state: QuotaState, day: str) -> int:
+    """当日 live（非 test-mode）提交数；领奖周线只认这个数。"""
+    return max(0, len(state.days.get(day, [])) - len(state.test_days.get(day, [])))
 
 
 def mark_attempted(state: QuotaState, post_id: str) -> bool:
@@ -142,17 +184,54 @@ def reserve(
     return ok, reason
 
 
-def commit(state: QuotaState, post_id: str, now: datetime | None = None) -> QuotaState:
+def commit(state: QuotaState, post_id: str, now: datetime | None = None,
+           test_mode: bool = False) -> QuotaState:
     """Turn a reservation into a recorded submission."""
     if post_id in state.reserved:
         state.reserved.remove(post_id)
-    return record(state, post_id, now)
+    return record(state, post_id, now, test_mode=test_mode)
 
 
 def release(state: QuotaState, post_id: str) -> None:
     """Give the slot back when the submission failed."""
     if post_id in state.reserved:
         state.reserved.remove(post_id)
+
+
+def record_rejection(state: QuotaState, post_id: str, status: int | None, kind: str,
+                     detail: str = "", now: datetime | None = None,
+                     counts_toward_streak: bool = True) -> int:
+    """服务端拒绝记账（绝不记成成功提交）。返回当日连续被拒次数。"""
+    dt = now or datetime.now(UTC)
+    day = utc_day(dt)
+    state.rejections.setdefault(day, []).append({
+        "ts": dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "post_id": post_id, "status": status, "kind": kind, "detail": (detail or "")[:300],
+    })
+    if counts_toward_streak:
+        state.reject_streak[day] = state.reject_streak.get(day, 0) + 1
+    return state.reject_streak.get(day, 0)
+
+
+def tighten_day_cap(state: QuotaState, day: str, new_cap: int) -> int:
+    """只收紧不放大：day_caps[day] = min(旧值, new_cap)。返回生效值。"""
+    new_cap = max(0, int(new_cap))
+    cur = state.day_caps.get(day)
+    state.day_caps[day] = new_cap if cur is None else min(cur, new_cap)
+    return state.day_caps[day]
+
+
+def halt_day(state: QuotaState, day: str, reason: str, kind: str, status: int | None,
+             now: datetime | None = None) -> None:
+    dt = now or datetime.now(UTC)
+    state.halts[day] = {"reason": reason, "kind": kind, "status": status,
+                        "ts": dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def clear_halt(state: QuotaState, day: str) -> dict | None:
+    """执行方确认已排除原因后（RUNBOOK §4）用 --resume-after-halt 调用；连续计数一并清零。"""
+    state.reject_streak[day] = 0
+    return state.halts.pop(day, None)
 
 
 def prune(state: QuotaState, today: str | None = None, keep_days: int = KEEP_DAYS) -> QuotaState:
@@ -162,6 +241,11 @@ def prune(state: QuotaState, today: str | None = None, keep_days: int = KEEP_DAY
     anchor = datetime.strptime(today or utc_day(), "%Y-%m-%d")
     cutoff = (anchor - timedelta(days=keep_days)).strftime("%Y-%m-%d")
     state.days = {d: v for d, v in state.days.items() if d >= cutoff}
+    state.test_days = {d: v for d, v in state.test_days.items() if d >= cutoff}
+    state.rejections = {d: v for d, v in state.rejections.items() if d >= cutoff}
+    state.day_caps = {d: v for d, v in state.day_caps.items() if d >= cutoff}
+    state.reject_streak = {d: v for d, v in state.reject_streak.items() if d >= cutoff}
+    state.halts = {d: v for d, v in state.halts.items() if d >= cutoff}
     # attempted is intentionally never pruned either: a refused post should stay
     # out of future feeds for the whole run, same rationale as seen.
     return state
@@ -182,6 +266,49 @@ def save(state: QuotaState, path: str = DEFAULT_STATE_PATH) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state.to_dict(), fh, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
+
+
+DEFAULT_LOCK_STALE_SECONDS = 6 * 3600
+
+
+def acquire_run_lock(state_path: str, stale_seconds: int = DEFAULT_LOCK_STALE_SECONDS) -> tuple[bool, str]:
+    """跨进程互斥：同一份 state.json 同时只允许一个 main.py 在跑。
+
+    两个进程同时 load 同一份 state，会各自认为某帖未提交 → 同帖重复提交风险。
+    锁文件 = state 路径 + '.lock'，内容为 pid 与 UTC 时间；超过 stale_seconds
+    （默认 6h，远大于一次 run 的实际耗时）视为上次进程崩溃遗留，自动接管。
+    """
+    import time as _time
+
+    lock = state_path + ".lock"
+    parent = os.path.dirname(lock)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if os.path.isfile(lock):
+        age = _time.time() - os.path.getmtime(lock)
+        if age < stale_seconds:
+            try:
+                with open(lock, encoding="utf-8") as fh:
+                    holder = fh.read().strip()
+            except OSError:
+                holder = "?"
+            return False, f"another run holds {lock} ({holder}, age {int(age)}s)"
+        os.remove(lock)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False, f"another run just acquired {lock}"
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"pid={os.getpid()} utc={datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    return True, lock
+
+
+def release_run_lock(state_path: str) -> None:
+    lock = state_path + ".lock"
+    try:
+        os.remove(lock)
+    except FileNotFoundError:
+        pass
 
 
 def weekly_counts(state: QuotaState) -> dict[str, int]:

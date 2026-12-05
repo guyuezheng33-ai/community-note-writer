@@ -355,15 +355,37 @@ def _qwen_json_response(prompt: str, schema: dict) -> dict:
     return _parse_json_object(_make_qwen_request(payload))
 
 
+# 2026-12-04 pm2 真实失败：百炼 JSON 模式偶发
+#   400 InternalError.Algo.InvalidParameter: Model output became abnormal while generating
+#   a JSON response for response_format ... Please retry the request
+# 这是服务端在生成中途中止，不是请求参数错误；官方文案要求重试。只对这一种 400 文案
+# 追加至多 JSON_ABORT_RETRIES 次（默认 1）重试，其他 400 仍立即失败，不放宽任何判据。
+_JSON_ABORT_MARKERS = ("Model output became abnormal", "invalid JSON")
+
+
+def _is_json_abort(status: int, body: str) -> bool:
+    return status == 400 and "InvalidParameter" in (body or "") and any(
+        m in (body or "") for m in _JSON_ABORT_MARKERS)
+
+
+def _json_abort_retries() -> int:
+    try:
+        return max(0, int(os.getenv("JSON_ABORT_RETRIES", "1")))
+    except ValueError:
+        return 1
+
+
 def _make_openweight_request(payload: dict) -> str:
     """调用 OpenAI 兼容端点（默认 SiliconFlow）并返回 message content。
 
     与 _make_qwen_request 相同的重试策略；端点/鉴权头独立读取 env。
+    额外：JSON 模式生成中止的那一种 400 重试至多 JSON_ABORT_RETRIES 次。
     """
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {os.getenv('OPENWEIGHT_API_KEY', '')}",
     }
+    abort_left = _json_abort_retries()
     for attempt in range(_MAX_RETRIES + 1):
         try:
             response = requests.post(_OPENWEIGHT_URL, headers=headers, json=payload, timeout=300)
@@ -379,6 +401,10 @@ def _make_openweight_request(payload: dict) -> str:
                 return data["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError) as e:
                 raise Exception(f"Unexpected openweight response shape: {str(data)[:300]}") from e  # noqa: TRY002 - 响应结构异常，沿用通用异常契约
+        if abort_left > 0 and attempt < _MAX_RETRIES and _is_json_abort(response.status_code, response.text):
+            abort_left -= 1
+            time.sleep(min(_BASE_DELAY, 5))
+            continue
         if response.status_code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
             raise Exception(f"Error making request: {response.status_code} {response.text}")  # noqa: TRY002 - HTTP 非 200，沿用通用异常契约
         retry_after = response.headers.get("Retry-After")
@@ -537,7 +563,9 @@ def get_grok_search_json_response(
     LLM_PROVIDER=qwen：百炼联网档（qwen-plus）或 open-weight 档（强制离线）。
     LLM_PROVIDER=openweight：双档 bonus 支线，OpenAI 兼容端点 + 离线降级 + 外接检索注入。
     """
-    provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
+    from note_writer import provider as llm_provider  # 单点开关的唯一读取处
+
+    provider = llm_provider.name()
     if provider == "deepseek":
         return _deepseek_json_response(prompt, schema)
     if provider == "qwen":
@@ -549,6 +577,9 @@ def get_grok_search_json_response(
             f"Unknown LLM_PROVIDER={provider!r}; expected 'xai', 'deepseek', 'qwen' or 'openweight'"
         )
 
+    # 记账（main._provider_model）读 XAI_MODEL；实际请求也必须用同一个值，
+    # 否则设了 XAI_MODEL 时 telemetry 记的模型与真实调用的模型不一致。
+    model = os.getenv("XAI_MODEL", "").strip() or model
     payload = {
         "model": model,
         "input": [{"role": "user", "content": prompt}],

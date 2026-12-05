@@ -18,7 +18,7 @@ the AI Note Writer API overview this round):
   * write-up must report operational costs          -> telemetry JSONL
 
 Ranking stays on the validated selection_score (holdout Top-500 lift 2.177,
-AUC 0.6379). A multiplicative expected-CRH reranker was built and REJECTED by
+AUC 0.6379 — old-feed figure, see selection_score). A multiplicative expected-CRH reranker was built and REJECTED by
 its pre-declared replay acceptance (K=1000 yield -1, see
 src/offline/replay_coverage.py); the calibration infrastructure is kept for
 live recalibration during the scoring period, not wired into ranking.
@@ -43,9 +43,11 @@ import dotenv
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
+from note_writer import domain_prior as dprior
+from note_writer import provider as llm_provider
 from note_writer.gate import gate
 from note_writer.write_note import research_post_and_write_note
-from ops import eligibility, post_age, quota, telemetry
+from ops import eligibility, guard, post_age, quota, submit_guard, telemetry
 
 # load_dotenv() without an argument relies on a caller frame; give it an
 # absolute path so config also works when main() is imported by a test.
@@ -116,35 +118,28 @@ def min_claim_score() -> float:
     return float(os.getenv("MIN_CLAIM_SCORE", "-1.5"))
 
 
+# 默认路径锚定项目根（2026-12-05）：旧默认是相对 CWD 的 data/ops/...，从别的目录启动
+# 会悄悄另起一份 state.json（工作区里空的 note-writer/note-writer/data/ops/ 就是这样来的），
+# quota.seen 的跨天幂等随之失效。从 note-writer/ 启动时行为与旧版完全相同。
 def _state_path() -> str:
-    return os.getenv("OPS_STATE_PATH", quota.DEFAULT_STATE_PATH)
+    return os.getenv("OPS_STATE_PATH") or os.path.join(_PROJECT_ROOT, quota.DEFAULT_STATE_PATH)
 
 
 def _log_path() -> str:
-    return os.getenv("OPS_LOG_PATH", telemetry.DEFAULT_LOG_PATH)
+    return os.getenv("OPS_LOG_PATH") or os.path.join(_PROJECT_ROOT, telemetry.DEFAULT_LOG_PATH)
 
 
 # 单一配置映射表：记账模型名与启动 key 校验必须走同一份定义。
-# 2026-11-30 真实 bug：openweight 是正式 bonus 路径，但这里缺分支，
-# 导致 telemetry 把 qwen3.8-27b 记成 grok-4.3，且启动时错误校验 XAI_API_KEY。
-# 未知 provider 仍沿用旧行为（xAI 默认），不改变既有失败语义。
-_PROVIDER_SPECS = {
-    "deepseek": ("DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "deepseek-flash"),
-    "qwen": ("QWEN_API_KEY", "QWEN_MODEL", "qwen-plus"),
-    "openweight": ("OPENWEIGHT_API_KEY", "OPENWEIGHT_MODEL", "qwen3.8-27b"),
-}
-_XAI_SPEC = ("XAI_API_KEY", "XAI_MODEL", "grok-4.3")
-
-
+# 2026-12-05 起唯一真源是 note_writer/provider.py（路线 A/B 单点开关 LLM_PROVIDER）；
+# 这里只保留向后兼容的薄包装，未知 provider 仍沿用旧行为（xAI 默认）。
 def _provider_spec(provider: str) -> tuple[str, str, str]:
     """返回 (key_env, model_env, default_model)；未知 provider 沿用 xAI 旧行为。"""
-    return _PROVIDER_SPECS.get(provider, _XAI_SPEC)
+    s = llm_provider.spec(provider)
+    return s.key_env, s.model_env, s.default_model
 
 
 def _provider_model() -> tuple:
-    provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
-    _, model_var, default_model = _provider_spec(provider)
-    return provider, os.getenv(model_var, default_model)
+    return llm_provider.name(), llm_provider.model()
 
 
 def _xurl_error_details(exc: Exception) -> str:
@@ -154,7 +149,7 @@ def _xurl_error_details(exc: Exception) -> str:
 
 
 def _check_setup() -> None:
-    provider = os.getenv("LLM_PROVIDER", "xai").strip().lower()
+    provider = llm_provider.name()
     required_key = _provider_spec(provider)[0]
     if not os.getenv(required_key):
         sys.exit(
@@ -170,8 +165,11 @@ def _check_setup() -> None:
 def selection_score(p: PostWithContext) -> float:
     """L1: continuous n_suggestions count (the signal present at selection time).
 
-    Time-split holdout Top-500 CRH lift = 2.177 [1.92-2.48], AUC 0.6379
+    Time-split holdout Top-500 CRH lift = 2.177 [1.891-2.473], AUC 0.6379
     (n=35,855, no future data) — see src/offline/verify_selector_product.py.
+    OLD-FEED figure: the post-2026-12 feed (higher demand threshold) cannot be
+    re-measured from local data; see src/offline/reverify_selector_newfeed.py and
+    data/tables/selector_newfeed_boundary.json for the boundary statement.
     The earlier 2.265 figure mixed future data and is retired; 1.185 measured
     the old binarised score (2*sugg>0 + 1*src>0), not this function.
     """
@@ -182,15 +180,17 @@ def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
     return sorted(posts, key=selection_score, reverse=True)
 
 
-def sync_seen_from_api(state: quota.QuotaState) -> int:
+def sync_seen_from_api(state: quota.QuotaState, test_mode: bool = True) -> int:
     """Reconcile with the authoritative notes_written record.
 
-    Only test-mode notes are queried; during the official scoring period the
-    local state is the primary record. A failure never blocks the run.
+    2026-12-05：按本次 run 的模式查询（live 期查 test_mode=false）。旧代码永远查
+    test_mode=true，live 期本地 state 一旦丢失就无法从服务端恢复 seen。
+    live 端点的查询参数沿用官方 test_mode=false 写法，本地未在 live 端点实测
+    （AUDIT.md §4 已标注）。A failure never blocks the run.
     """
     try:
         from check_scores import get_all_test_notes_written
-        notes = get_all_test_notes_written()
+        notes = get_all_test_notes_written(test_mode=test_mode)
         ids = [str((n.get("info") or {}).get("post_id") or "") for n in notes]
         return quota.merge_seen(state, [i for i in ids if i])
     except Exception as exc:  # noqa: BLE001 - 记录主流程外围异常，兜底不中断
@@ -205,9 +205,11 @@ def _log(ctx, stage, post_id, **fields) -> None:
             ctx["log_path"], run_id=ctx["run_id"], stage=stage,
             post_id=post_id, provider=provider, model=model, **fields,
         )
-        # 同一客观事件镜像一份到可读 run.log（logging 门面）。
+        # 同一客观事件镜像一份到可读 run.log（logging 门面），与 events.jsonl 同目录。
+        # 2026-12-05：以前固定写 data/ops/run.log，单测/离线验收用临时 log_path 时
+        # 也会把假事件混进生产 run.log；生产路径下两者同目录，行为不变。
         from ops import runlog
-        runlog.emit(event)
+        runlog.append(event, path=os.path.join(os.path.dirname(os.path.abspath(ctx["log_path"])), "run.log"))
     except (ValueError, OSError) as exc:
         # Telemetry must never silently corrupt a run: surface it.
         print(f"[warn] telemetry write failed: {exc}")
@@ -242,17 +244,39 @@ def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
 
 
 def _note_domain_prior(note_text: str) -> float:
-    """note 内 URL 的历史 CRH 域先验均值；无 URL/未收录返回 -1.0。
+    """note 内 URL 的历史 CRH 域先验均值（全量域表口径）；无 URL 返回 -1.0。
 
-    2026-11-30 新增：只在 claim 分档与来源质量都相同时作最后一级 tie-break。
-    域先验来自公开数据集真实聚合（signals.domain_rate），不是本产品实测，
-    不写进任何"实测 CRH"结论。
+    2026-12-05 起读 data/tables/domain_prior_full.csv（note_writer/domain_prior.py），
+    不再读只含前 200 个高 CRH 域的 signals.S1（12-04 提交的 15 个 URL 无一命中）。
+    域先验来自公开数据集真实聚合，不是本产品实测，不写进任何"实测 CRH"结论。
+    保留本函数（签名与"无 URL 返回 -1"语义不变）作为排序键里的末级 tie-break。
     """
     from note_writer.gate import URL_RE
-    from note_writer.signals import domain_rate
 
-    rates = [r for r in (domain_rate(u) for u in URL_RE.findall(note_text or "")) if r is not None]
-    return sum(rates) / len(rates) if rates else -1.0
+    if not URL_RE.findall(note_text or ""):
+        return -1.0
+    return dprior.score_note(note_text).mean_prior
+
+
+def _note_domain_score(note_text: str, ctx) -> "dprior.NoteDomainScore":
+    """逐 URL 先验 + 低先验占比 + 排序扣分；cfg 与闭环降权域每个 run 只读一次。"""
+    cfg = ctx.get("domain_cfg") if ctx else None
+    tilted = ctx.get("domain_tilt") if ctx else None
+    return dprior.score_note(note_text, cfg=cfg, tilted=tilted)
+
+
+def candidate_rank_key(score: float | None, target: float, band: float, corr: int,
+                       authority: int, domain_prior: float, domain_penalty: float) -> tuple:
+    """best-of-N 排序键（纯函数，离线回放与单测共用）。
+
+    rank_score = claim_score - domain_penalty；domain_penalty = 低 CRH 域 URL 占比 ×
+    DOMAIN_LOW_PENALTY（默认 1.0）。低先验候选被显著降权，但不被拒绝：它若是该帖唯一
+    通过闸门的候选，仍会被选中。扣分只用于排序，gate 的硬地板 -2.5 判据不变。
+    """
+    raw = score if score is not None else -1.0
+    eff = raw - (domain_penalty or 0.0)
+    return (eff >= target, math.floor(eff / band) if band > 0 else eff,
+            corr, authority, domain_prior, eff)
 
 
 def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = None):
@@ -274,36 +298,40 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     # 来源质量只作 tie-break：2026-11-30 真实回执显示 High 与核查站/权威来源
     # 高度相关。但绝不让它压过明显更高 claim 的候选，只在同一 0.1 分档内生效。
     band = float(os.getenv("SOURCE_TIE_BAND", "0.1") or 0.1)
-    best, best_result, best_key = None, None, (False, float("-inf"), 0, float("-inf"))
+    from note_writer.text_features import correction_signal
+
+    best, best_result, best_key = None, None, None
+    last_failed = None
     for i, candidate in enumerate(notes):
         g = gate(candidate.note_text, post_id, min_claim_score=target,
                  context_text=context_text, mode=ctx.get("url_gate_mode", "live"))
+        # 2026-12-05 改造一：域先验进入排序（扣分），逐 URL 结果落盘便于回放与闭环。
+        ds = _note_domain_score(candidate.note_text, ctx)
+        domain_prior = _note_domain_prior(candidate.note_text)
+        corr = correction_signal(candidate.note_text)
+        authority = getattr(candidate, "source_authority", 0)
+        key = candidate_rank_key(g.claim_opinion_score, target, band, corr, authority,
+                                 domain_prior, ds.penalty) if g.passed else None
         _log(ctx, "gate", post_id, candidate=i, decision="passed" if g.passed else "gated",
              reason=g.reason, claim_score=g.claim_opinion_score,
              url_valid=g.url_valid, url_detail=g.url_detail, char_count=g.char_count,
              tone_ok=g.tone_ok, evaluation_available=g.evaluation_available,
              grounding_ok=g.grounding_ok, grounding_reason=g.grounding_reason,
              below_target=g.below_target,
-             source_authority=getattr(candidate, "source_authority", 0),
-             weak_sources_only=getattr(candidate, "weak_sources_only", False))
+             source_authority=authority,
+             weak_sources_only=getattr(candidate, "weak_sources_only", False),
+             rank_score=(round(key[-1], 4) if key else None), correction_signal=corr,
+             **ds.as_log())
         if not g.passed:
+            last_failed = g
             continue
-        score = g.claim_opinion_score if g.claim_opinion_score is not None else -1.0
-        authority = getattr(candidate, "source_authority", 0)
-        # ② 逐 URL 的历史 CRH 域先验（signals.domain_rate，真实公开数据聚合）。
-        # 只在来源质量也相同时生效；未收录域名返回 None → 用 -1 排在所有已知
-        # 域名之后，绝不给未知来源额外加分。全局 note_intercept 仅作对照，
-        # 它没有逐帖信号，不接入排序（不伪造）。
-        domain_prior = _note_domain_prior(candidate.note_text)
-        # 2026-12-01 新增纠错结构 tie-break：真实回执差分显示「明确纠错」
-        # HIGH 83.3% vs 空泛否定 0%。只在同分数档内生效，绝不压过更高分候选；
-        # 不新增 gate 拦截、不放宽阈值。诊断与排序共用 text_features 定义。
-        from note_writer.text_features import correction_signal
-        corr = correction_signal(candidate.note_text)
-        key = (score >= target, math.floor(score / band) if band > 0 else score,
-               corr, authority, domain_prior, score)
-        if key > best_key:
+        if best_key is None or key > best_key:
             best, best_result, best_key = candidate, g, key
+    if best is None:
+        # 可观测性修复：旧代码这里返回 (None, None)，RUN SUMMARY 只能显示
+        # "no candidate"（12-04 pm2 的 gated reasons: other=2 就是这样来的），
+        # 闸门误杀无法从摘要定位。现在带回最后一个失败候选的 GateResult。
+        return None, last_failed
     return best, best_result
 
 
@@ -315,6 +343,20 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
                "state": quota.QuotaState(), "lock": threading.Lock(),
                "candidates": 1, "allow_submit": True,
                "url_gate_mode": "admission" if test_mode else "live"}
+
+    # 改造三：起草前先看今天还能不能交。服务端拒绝导致的停机/收紧上限之后，
+    # 后续帖子不再花 N 次 LLM + evaluate_note + URL 探测去撞同一堵墙。
+    if not dry_run and ctx.get("allow_submit", True) and "state" in ctx:
+        with ctx["lock"]:
+            halted = ctx.get("halt_reason")
+            ok, why = (False, "halted") if halted else quota.can_submit(ctx["state"], post_id)
+        if not ok:
+            reason = halted or why
+            lines.append(f"\n*SKIPPED BEFORE DRAFTING*: {reason}\n")
+            print("".join(lines) + "\n")
+            decision = "halted" if (halted or why.startswith("halted_today")) else "blocked"
+            _log(ctx, "submit", post_id, decision=decision, reason=reason)
+            return (decision, reason)
 
     n = ctx.get("candidates", 1)
     notes, first = _draft_candidates(post, n, ctx)
@@ -364,25 +406,50 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
 
     try:
         response = submit_note(note=note, test_mode=test_mode, verbose_if_failed=False)
-        note_id = response["data"]["id"]
-        with lock:
-            quota.commit(state, post_id)
-        lines.append(f"\n*SUCCESSFULLY SUBMITTED NOTE*  id={note_id}\n")
-        print("".join(lines) + "\n")
-        # Engagement is observation-only telemetry: attached to the submitted
-        # event for later CRH correlation. Never read back into selection/gate.
-        _log(ctx, "submit", post_id, decision="submitted", note_id=note_id,
-             claim_score=g.claim_opinion_score, test_mode=test_mode,
-             engagement=getattr(post.post, "engagement", None))
-        return ("submitted", "")
-    except Exception as exc:  # noqa: BLE001 - 报告生成外围兜底，避免单条坏数据中断
+        # xurl 退出码 0 但响应体无 data.id（错误 JSON）也判为拒绝，原文保留。
+        note_id = submit_guard.note_id_or_raise(response)
+    except Exception as exc:  # noqa: BLE001 - 任何提交失败都按"服务端拒绝"记账，绝不记成成功
+        detail = _xurl_error_details(exc) if not isinstance(exc, submit_guard.SubmitRejected) \
+            else exc.detail
+        rej = submit_guard.classify(detail)
         with lock:
             quota.release(state, post_id)
-        detail = _xurl_error_details(exc)
-        lines.append(f"\n*ERROR SUBMITTING NOTE*: {detail}\n")
+            decision = submit_guard.apply(state, post_id, rej)
+            if decision.halted:
+                ctx["halt_reason"] = decision.halt_reason
+            _persist_state(ctx)
+        lines.append(f"\n*SUBMIT REJECTED* kind={rej.kind} status={rej.status}: {detail[:300]}\n")
+        if decision.halted:
+            lines.append(f"\n{decision.halt_reason}\n")
         print("".join(lines) + "\n")
-        _log(ctx, "submit", post_id, decision="error", reason=detail[:300])
-        return ("error", detail)
+        _log(ctx, "submit", post_id, decision="rejected", reason=detail[:300],
+             status_code=rej.status, kind=rej.kind, **decision.as_log())
+        if decision.halted:
+            _log(ctx, "run", "-", decision="halted", reason=decision.halt_reason,
+                 status_code=rej.status, kind=rej.kind)
+        if decision.cooldown_s > 0:
+            print(f"[submit-guard] rate limited: cooling down {decision.cooldown_s:.0f}s before next post")
+            ctx.get("sleep", time.sleep)(decision.cooldown_s)
+        return ("rejected", f"{rej.kind}:{rej.status}")
+
+    with lock:
+        quota.commit(state, post_id, test_mode=test_mode)
+        # 每次成功立即落盘：进程中途崩溃也不会丢 seen（跨进程/跨天幂等）。
+        _persist_state(ctx)
+    lines.append(f"\n*SUCCESSFULLY SUBMITTED NOTE*  id={note_id}\n")
+    print("".join(lines) + "\n")
+    # Engagement is observation-only telemetry: attached to the submitted
+    # event for later CRH correlation. Never read back into selection/gate.
+    _log(ctx, "submit", post_id, decision="submitted", note_id=note_id,
+         claim_score=g.claim_opinion_score, test_mode=test_mode,
+         engagement=getattr(post.post, "engagement", None))
+    return ("submitted", "")
+
+
+def _persist_state(ctx) -> None:
+    """调用方持锁。只在真实提交模式（ctx['persist']）落盘；dry-run 与单测不写文件。"""
+    if ctx.get("persist") and ctx.get("state_path"):
+        quota.save(ctx["state"], ctx["state_path"])
 
 
 def write_run_report(stats, outcomes, run_id, log_path, out_dir=None, input_zips=None):
@@ -407,23 +474,82 @@ def write_run_report(stats, outcomes, run_id, log_path, out_dir=None, input_zips
     return {"markdown": md_path, "html": html_path}
 
 
+def _print_guard(state: quota.QuotaState, test_mode: bool) -> None:
+    """每条退出路径都打印守护行（断线报警 + 周进度），不许默默跑完。"""
+    try:
+        events = telemetry.read_events(_log_path())
+    except (OSError, ValueError) as exc:
+        print(f"  ALERT GUARD_UNAVAILABLE: could not read {_log_path()} ({type(exc).__name__})")
+        events = []
+    for line in guard.alert_lines(state, events, test_mode=test_mode):
+        print(f"  {line}")
+    for line in guard.week_lines(state):
+        print(f"  {line}")
+
+
 def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
-         sync_seen=True, candidates=None, render_report=False):
+         sync_seen=True, candidates=None, render_report=False, resume_after_halt=False):
+    # 跨进程互斥：两个进程同时跑同一份 state.json 会让 quota.seen 的幂等失效。
+    # dry-run 不写 state，不需要锁。
+    locked = False
+    if not dry_run:
+        locked, info = quota.acquire_run_lock(_state_path())
+        if not locked:
+            print(f"ALERT RUN_LOCKED: {info}. Another main.py is running on the same state; "
+                  "do not start a second one. See RUNBOOK 4.8.")
+            return
+    try:
+        return _main(num_posts, dry_run, concurrency, test_mode, sync_seen,
+                     candidates, render_report, resume_after_halt)
+    finally:
+        if locked:
+            quota.release_run_lock(_state_path())
+
+
+def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
+          render_report, resume_after_halt):
     run_id = telemetry.new_run_id()
     state = quota.load(_state_path())
     quota.prune(state)
+    today = quota.utc_day()
     ctx = {
         "run_id": run_id,
         "log_path": _log_path(),
         "state": state,
+        "state_path": _state_path(),
+        "persist": not dry_run,
         "lock": threading.Lock(),
         "candidates": candidates if candidates is not None else _env_int("N_CANDIDATES", 1),
         "allow_submit": True,
         # admission 期官方 UrlValidity 逐链接查 HTTP 200；live 期容忍拒 bot 页面。
         "url_gate_mode": "admission" if test_mode else "live",
+        # 改造一 + 改造二：域先验配置与闭环降权域，每个 run 读一次。
+        "domain_cfg": dprior.config(),
+        "domain_tilt": dprior.load_tilted_domains(),
     }
+    print(f"Model route: {llm_provider.route_line()}")
+    dcfg = ctx["domain_cfg"]
+    print(f"Domain prior: table={'loaded' if dcfg.table_loaded else 'MISSING (run src/offline/build_domain_prior.py)'} "
+          f"low_threshold={dcfg.low_threshold:.4f} unknown_prior={dcfg.unknown_prior:.4f} "
+          f"penalty={dcfg.low_penalty:.2f} tilted_domains={len(ctx['domain_tilt'])}")
 
-    cap = quota.effective_cap()
+    if resume_after_halt and today in state.halts:
+        cleared = quota.clear_halt(state, today)
+        print(f"Resume after halt: cleared today's halt ({(cleared or {}).get('kind')}) by operator flag")
+        _log(ctx, "run", "-", decision="halt_cleared", reason=(cleared or {}).get("reason"))
+        if not dry_run:
+            quota.save(state, _state_path())
+    if today in state.halts:
+        h = state.halts[today]
+        print(f"{h.get('reason')}\nToday ({today} UTC) is halted since {h.get('ts')}; "
+              "no feed fetch, no drafting, no submission. See RUNBOOK 4.6.")
+        _log(ctx, "run", "-", decision="halted", reason=h.get("reason"), kind=h.get("kind"),
+             status_code=h.get("status"))
+        print("\n=== RUN SUMMARY ===")
+        _print_guard(state, test_mode)
+        return
+
+    cap = quota.today_cap(state, today)
     assumed_yield = float(os.getenv("EXPECTED_YIELD", "0.6") or 0.6)
     need = feed_target(cap, assumed_yield)
     fetch_n = need if num_posts is None else num_posts
@@ -438,7 +564,7 @@ def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
         sys.exit("Could not fetch posts. X API said:\n" + _xurl_error_details(exc))
     print(f"Found {len(posts)} posts")
 
-    learned = sync_seen_from_api(state) if sync_seen else 0
+    learned = sync_seen_from_api(state, test_mode=test_mode) if sync_seen else 0
     before = len(posts)
     blocked_ids = set(state.seen) | set(state.attempted)
     posts = [p for p in posts if p.post.post_id not in blocked_ids]
@@ -446,6 +572,12 @@ def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
           "already-written/attempted posts")
     if not posts:
         _log(ctx, "run", "-", decision="empty_feed", posts_fetched=before)
+        print("\n=== RUN SUMMARY ===")
+        print(f"  feed: fetched {before}, 0 new after seen/attempted filter "
+              "(FEED_EMPTY; see RUNBOOK 4.4)")
+        if not dry_run:
+            quota.save(state, _state_path())
+        _print_guard(state, test_mode)
         return
 
     posts = _rank_posts(posts)
@@ -460,10 +592,14 @@ def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
              dropped=dropped_age, max_age_hours=age_limit)
     # Coverage-first Top-K：主指标是 CRH 总数，配额内把最有希望的帖子写满，
     # 而不是 fetch 多少写多少。剩余名额 = 当日上限 - 已提交（UTC 日界）。
-    remaining = max(0, quota.effective_cap() - quota.daily_count(state, quota.utc_day()))
+    # today_cap = min(DAILY_NOTE_CAP, 服务端拒绝后收紧的当日上限)。
+    remaining = max(0, quota.today_cap(state, today) - quota.daily_count(state, today))
     if remaining == 0:
         print("Daily quota exhausted; nothing to do this run.")
         _log(ctx, "run", "-", decision="quota_exhausted", posts_fetched=before)
+        print("\n=== RUN SUMMARY ===")
+        print(f"  Daily quota used: {quota.daily_count(state, today)}/{quota.today_cap(state, today)} (UTC)")
+        _print_guard(state, test_mode)
         return
     if len(posts) > remaining:
         print(f"Coverage Top-K: {len(posts)} ranked posts -> top {remaining} (remaining daily quota)")
@@ -493,23 +629,39 @@ def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
     # ③ 弱来源可观测：只统计与打印，不自动重试、不改门槛。
     # 真实回执显示弱来源（wiki/个人站/x.com）对应 ClaimOpinion Medium，
     # 是否据此换帖或跳过需先做小流量对照，程序侧在这里仅提供信号。
-    weak_events = telemetry.read_events(_log_path())
+    # 只统计本 run（旧代码读整份 events.jsonl，日志累积后数字会无限增长）。
+    run_events = [e for e in telemetry.read_events(_log_path()) if e.get("run_id") == run_id]
     weak_candidates = sum(
-        1 for e in weak_events
+        1 for e in run_events
         if e.get("stage") == "gate" and e.get("weak_sources_only") is True
     )
     if weak_candidates:
         print(f"  weak-source candidates observed: {weak_candidates} "
               "(diagnostic only; no gate/ retry change)")
-    processed = sum(c.values()) - c["blocked"]
+    low_domain = sum(1 for e in run_events
+                     if e.get("stage") == "gate" and e.get("decision") == "passed"
+                     and (e.get("domain_low_share") or 0) > 0)
+    passed_n = sum(1 for e in run_events if e.get("stage") == "gate" and e.get("decision") == "passed")
+    if passed_n:
+        print(f"  low-CRH-domain candidates (passed gate, down-ranked not rejected): {low_domain}/{passed_n}")
+    if c.get("rejected"):
+        kinds = Counter(str(r).split(":")[0] for s, r in outcomes if s == "rejected")
+        print("  server rejections: " + ", ".join(f"{k}={v}" for k, v in kinds.most_common())
+              + f" (today total {len(state.rejections.get(today, []))}; see RUNBOOK 4.1/4.6)")
+    if ctx.get("halt_reason"):
+        print(f"  {ctx['halt_reason']}")
+    processed = sum(c.values()) - c["blocked"] - c["halted"]
     if processed:
         good = c["dry"] + c["submitted"]
         print(f"  observed yield: {good}/{processed} = {good / processed:.3f} "
-              "(dry+submitted over processed; blocked excluded)")
-    print(f"Daily quota used: {quota.daily_count(state, quota.utc_day())}/{quota.effective_cap()} (UTC)")
+              "(dry+submitted over processed; blocked/halted excluded)")
+    print(f"Daily quota used: {quota.daily_count(state, today)}/{quota.today_cap(state, today)} (UTC)"
+          + (f" · server-tightened cap today={state.day_caps[today]}" if today in state.day_caps else ""))
     print(eligibility.format_line(state))
     if not dry_run:
         quota.save(state, _state_path())
+    _print_guard(state, test_mode)
+    print(f"Model route: {llm_provider.route_line()}")
     stats = telemetry.summarize(telemetry.read_events(_log_path()))
     print(f"Audit log: {_log_path()} | total events={stats['events']} | "
           f"tokens in/out={stats['input_tokens']}/{stats['output_tokens']} | "
@@ -534,6 +686,8 @@ if __name__ == "__main__":
                         help="Skip the notes_written reconciliation call")
     parser.add_argument("--report", action="store_true",
                         help="Render a structured Markdown+HTML run report from measured stats")
+    parser.add_argument("--resume-after-halt", action="store_true",
+                        help="Clear today's server-rejection halt (RUNBOOK 4.7: owner approval required)")
     args = parser.parse_args()
     _check_setup()
     main(
@@ -544,4 +698,5 @@ if __name__ == "__main__":
         sync_seen=not args.no_sync,
         candidates=args.candidates,
         render_report=args.report,
+        resume_after_halt=args.resume_after_halt,
     )

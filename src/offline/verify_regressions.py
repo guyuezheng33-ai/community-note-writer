@@ -85,9 +85,12 @@ def main() -> int:
     def fake_fetch(_url, params, _headers, _timeout):
         q = params.get("q", "")
         if q.endswith(" fact check"):
+            # URL/title 带查询有信息词（hijab/report），age 过关且相关性校验过关；
+            # 不是放宽 RELEVANCE_FILTER_INCREMENTAL，而是让夹具成为真相关来源。
             return (
                 '<div class="web-result"><a class="result__a" '
-                'href="/l/?uddg=https%3A%2F%2Fwww.snopes.com%2Ffact-check%2Fx">Snopes</a></div>'
+                'href="/l/?uddg=https%3A%2F%2Fwww.snopes.com%2Ffact-check%2F'
+                'el-sayed-hijab-report">Snopes fact check on El-Sayed hijab report</a></div>'
             )
         return (
             '<div class="web-result"><a class="result__a" '
