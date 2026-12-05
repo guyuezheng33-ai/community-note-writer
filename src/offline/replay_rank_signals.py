@@ -2,7 +2,8 @@
 
 Inputs (read-only, no network):
   * ../_analysis_official_notes.json — 89 official test-mode notes with
-    ClaimOpinion bucket and verbatim note text.
+    ClaimOpinion bucket and verbatim note text. Set NOTES_JSON to replay a
+    different read-only snapshot without altering the default evidence path.
   * ../_run_*/data/ops/events.jsonl and data/ops/events.jsonl — claim_score
     returned by POST /2/evaluate_note at submission time.
 
@@ -38,7 +39,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 
 
 def _load() -> list[dict]:
-    notes_path = os.path.join(ROOT, "_analysis_official_notes.json")
+    notes_path = os.environ.get("NOTES_JSON") or os.path.join(ROOT, "_analysis_official_notes.json")
     with open(notes_path, encoding="utf-8") as fh:
         notes = {r["post_id"]: r for r in json.load(fh)}
 
