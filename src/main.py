@@ -266,15 +266,20 @@ def _note_domain_score(note_text: str, ctx) -> "dprior.NoteDomainScore":
 
 
 def candidate_rank_key(score: float | None, target: float, band: float, corr: int,
-                       authority: int, domain_prior: float, domain_penalty: float) -> tuple:
+                       authority: int, domain_prior: float, domain_penalty: float,
+                       internal_only_penalty: float = 0.0) -> tuple:
     """best-of-N 排序键（纯函数，离线回放与单测共用）。
 
-    rank_score = claim_score - domain_penalty；domain_penalty = 低 CRH 域 URL 占比 ×
-    DOMAIN_LOW_PENALTY（默认 1.0）。低先验候选被显著降权，但不被拒绝：它若是该帖唯一
-    通过闸门的候选，仍会被选中。扣分只用于排序，gate 的硬地板 -2.5 判据不变。
+    rank_score = claim_score - domain_penalty - internal_only_penalty。
+    domain_penalty = 低 CRH 域 URL 占比 × DOMAIN_LOW_PENALTY（默认 1.0）。
+    internal_only_penalty：note 的唯一引用是 X/Twitter 站内帖时扣分（默认由调用方
+    按 INTERNAL_SOURCE_PENALTY 传入）。依据 75 条真实评分：0/48 High 的唯一来源
+    是 x.com，而 4 Medium + 1 Low 是。另一个用户的帖子不是独立核查证据。
+    两者都只降权、不拒绝：若某帖唯一过闸门的候选仍会被选中，覆盖率不变；
+    gate 的硬地板 -2.5 判据不变。末位参数有默认值，旧调用（6 参数）保持兼容。
     """
     raw = score if score is not None else -1.0
-    eff = raw - (domain_penalty or 0.0)
+    eff = raw - (domain_penalty or 0.0) - (internal_only_penalty or 0.0)
     return (eff >= target, math.floor(eff / band) if band > 0 else eff,
             corr, authority, domain_prior, eff)
 
@@ -298,7 +303,10 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     # 来源质量只作 tie-break：2026-11-30 真实回执显示 High 与核查站/权威来源
     # 高度相关。但绝不让它压过明显更高 claim 的候选，只在同一 0.1 分档内生效。
     band = float(os.getenv("SOURCE_TIE_BAND", "0.1") or 0.1)
-    from note_writer.text_features import correction_signal
+    # 2026-12-05：唯一来源为 X 站内帖的候选降权（75 条真实评分：High 0/48、
+    # Medium/Low 5/5）。只降权不拒绝；INTERNAL_SOURCE_PENALTY=0 可关闭。
+    internal_penalty = float(os.getenv("INTERNAL_SOURCE_PENALTY", "1.0") or 0.0)
+    from note_writer.text_features import correction_signal, only_internal_sources
 
     best, best_result, best_key = None, None, None
     last_failed = None
@@ -310,8 +318,10 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
         domain_prior = _note_domain_prior(candidate.note_text)
         corr = correction_signal(candidate.note_text)
         authority = getattr(candidate, "source_authority", 0)
+        internal_only = only_internal_sources(candidate.note_text)
+        int_pen = internal_penalty if internal_only else 0.0
         key = candidate_rank_key(g.claim_opinion_score, target, band, corr, authority,
-                                 domain_prior, ds.penalty) if g.passed else None
+                                 domain_prior, ds.penalty, int_pen) if g.passed else None
         _log(ctx, "gate", post_id, candidate=i, decision="passed" if g.passed else "gated",
              reason=g.reason, claim_score=g.claim_opinion_score,
              url_valid=g.url_valid, url_detail=g.url_detail, char_count=g.char_count,
@@ -321,6 +331,7 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
              source_authority=authority,
              weak_sources_only=getattr(candidate, "weak_sources_only", False),
              rank_score=(round(key[-1], 4) if key else None), correction_signal=corr,
+             internal_only_sources=internal_only, internal_only_penalty=int_pen,
              **ds.as_log())
         if not g.passed:
             last_failed = g
