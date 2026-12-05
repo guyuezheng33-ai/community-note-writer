@@ -21,6 +21,31 @@ VAGUE_RE = re.compile(
 
 _URL_TOKEN_RE = re.compile(r"https?://[^\s\]\)>\"'，。；]+", re.IGNORECASE)
 
+# X/Twitter 站内域名：另一个用户的帖子不是独立核查证据。
+_INTERNAL_HOSTS = ("x.com", "twitter.com", "t.co")
+
+
+def only_internal_sources(note_text: str) -> bool:
+    """True iff the note cites at least one URL and EVERY cited URL is an
+    X/Twitter in-site link (x.com / twitter.com / t.co).
+
+    Evidence (_analysis_official_notes.json, 75 scored notes, 2026-12-05):
+    0/48 High notes cite x.com as their sole URL; 4 Medium + 1 Low do.
+    A lone post by another X user is the poster's own platform, not independent
+    corroboration. This is a DETECTION signal only: it triggers one rewrite in
+    write_note; it never rejects a note or changes any gate threshold. Notes
+    with zero URLs or with any external URL are left untouched.
+    """
+    urls = _URL_TOKEN_RE.findall(note_text or "")
+    if not urls:
+        return False
+    for u in urls:
+        host = re.sub(r"^https?://", "", u, flags=re.IGNORECASE).split("/", 1)[0]
+        host = host.split("@", 1)[-1].split(":", 1)[0].lower()
+        if not any(host == d or host.endswith("." + d) for d in _INTERNAL_HOSTS):
+            return False
+    return True
+
 
 def _norm_url(u: str) -> str:
     """Normalise only trailing punctuation / fragment; never alter the slug."""
