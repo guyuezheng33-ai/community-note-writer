@@ -65,7 +65,9 @@ def _clean_text(raw: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
-_URL_RE = re.compile(r"https?://[^\s\]\)>\"']+", re.IGNORECASE)
+_URL_RE = re.compile(
+    r"https?://(?:[^\s\]\)>\"'()]|\([^\s\]\)>\"'()]*\))+", re.IGNORECASE
+)
 _STOPWORDS = {
     "the", "a", "an", "is", "are", "was", "were", "this", "that", "these", "those",
     "of", "to", "in", "on", "for", "with", "and", "or", "but", "if", "from", "by",
@@ -158,9 +160,28 @@ def source_rank(item: str | SourceItem) -> int:
     return 2
 
 
+def _unknown_domain(item: str | SourceItem) -> int:
+    """1 = 该域从未被 CN 社区作为来源用过 >=20 次（全量域表未收录）或被闭环降权。
+
+    2026-12-05 改造一：12-04 提交里 trustamai / antigravityban / diplomacyandlaw 都是
+    未收录域，且其中 2 帖的全部候选只引用了这类域，排序层无从挑选。这里在注入给模型的
+    来源列表里把已收录域排到同组未收录域前面。只排序、不剔除（注入集合不变）；
+    RESEARCH_KNOWN_DOMAIN_FIRST=false 关闭；域表缺失时不生效（全部视为同组）。
+    """
+    if os.getenv("RESEARCH_KNOWN_DOMAIN_FIRST", "true").strip().lower() in ("false", "0", "no"):
+        return 0
+    from note_writer import domain_prior as dprior
+
+    cfg = dprior.config()
+    if not cfg.table_loaded:
+        return 0
+    url = item.url if isinstance(item, SourceItem) else item
+    return int(dprior.url_prior(url, cfg).source != "table")
+
+
 def rank_sources(sources: list[SourceItem]) -> list[SourceItem]:
-    """稳定排序：权威来源靠前，同组内保持检索原始顺序。"""
-    return sorted(sources, key=source_rank)
+    """稳定排序：核查站 > 权威媒体 > 其他；同组内已收录域 > 未收录域；再保持检索原始顺序。"""
+    return sorted(sources, key=lambda s: (source_rank(s), _unknown_domain(s)))
 
 
 def source_quality_counts(sources: list[SourceItem]) -> tuple[int, int, bool]:

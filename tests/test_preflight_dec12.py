@@ -19,9 +19,12 @@ SCRIPT = ROOT / "src" / "offline" / "preflight_dec12.py"
 def _run(env_overrides: dict) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env.update(env_overrides)
+    # 两端固定 UTF-8，避免与中文 Windows 的 GBK 默认解码冲突（PYTHONIOENCODING 是否设置都能过）。
+    env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, str(SCRIPT)],
-        check=False, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
+        check=False, cwd=ROOT, env=env, capture_output=True, text=True,
+        encoding="utf-8", timeout=120,
     )
 
 
@@ -50,6 +53,40 @@ class TestPreflightRejectsBadConfig(TestCase):
         r = _run({"DAILY_NOTE_CAP": "10"})
         assert r.returncode == 1, r.stdout
         assert "[FAIL] DAILY_NOTE_CAP>=15" in r.stdout
+
+
+def _run_live(env_overrides: dict, route: str = "A") -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env.update(env_overrides)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--phase", "live", "--route", route],
+        check=False, cwd=ROOT, env=env, capture_output=True, text=True,
+        encoding="utf-8", timeout=120,
+    )
+
+
+class TestPreflightLivePhase(TestCase):
+    def test_live_phase_rejects_test_mode_true(self):
+        r = _run_live({"TEST_MODE": "true", "LLM_PROVIDER": "openweight"})
+        assert r.returncode == 1, r.stdout
+        assert "[FAIL] live 期 TEST_MODE=false" in r.stdout
+
+    def test_live_phase_accepts_test_mode_false(self):
+        r = _run_live({"TEST_MODE": "false", "LLM_PROVIDER": "openweight"})
+        assert "[PASS] live 期 TEST_MODE=false" in r.stdout, r.stdout
+        assert "[PASS] 路线 A 对应 LLM_PROVIDER=openweight" in r.stdout, r.stdout
+
+    def test_route_mismatch_is_failed(self):
+        r = _run_live({"TEST_MODE": "false", "LLM_PROVIDER": "openweight"}, route="B")
+        assert r.returncode == 1, r.stdout
+        assert "[FAIL] 路线 B 对应 LLM_PROVIDER=xai" in r.stdout
+
+    def test_live_phase_is_read_only(self):
+        targets = [ROOT / ".env", ROOT / "data" / "ops" / "state.json"]
+        before = {p: _sha(p) for p in targets}
+        _run_live({"TEST_MODE": "false"})
+        assert before == {p: _sha(p) for p in targets}
 
 
 class TestPreflightIsReadOnly(TestCase):

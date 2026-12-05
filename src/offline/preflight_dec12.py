@@ -52,7 +52,64 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _live_phase(route: str) -> int:
+    """12-12 切换后的只读复核（RUNBOOK §5 第 3 步）。不改任何文件、不发请求。"""
+    from note_writer import domain_prior as dprior
+    from note_writer import provider as llm_provider
+    from ops import quota
+
+    print(f"=== 计分期 live 复核（只读）route={route} ===\n")
+    test_mode = os.getenv("TEST_MODE", "").strip().lower()
+    check("live 期 TEST_MODE=false", test_mode == "false", test_mode or "(unset)")
+    spec = llm_provider.current()
+    want = "openweight" if route == "A" else "xai"
+    check(f"路线 {route} 对应 LLM_PROVIDER={want}", spec.name == want and llm_provider.is_known(),
+          llm_provider.route_line())
+    check(f"模型密钥已配置: {spec.key_env}", bool(os.getenv(spec.key_env, "").strip()),
+          "set" if os.getenv(spec.key_env, "").strip() else "MISSING")
+    if route == "A":
+        claim = from_env()
+        check("模型=qwen3.8-27b（bonus 声明模型，计分期不得更换）",
+              os.getenv("OPENWEIGHT_MODEL", "qwen3.8-27b").strip() == "qwen3.8-27b",
+              os.getenv("OPENWEIGHT_MODEL", "(unset->qwen3.8-27b)"))
+        check("配置尺寸双档合规", claim.both_eligible is True, str(claim.to_dict()))
+    else:
+        info("路线 B", "闭源模型，bonus 不适用；不检查 open-weight 尺寸")
+    for key in ("X_API_KEY", "X_API_KEY_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET"):
+        check(f"凭据已配置: {key}", bool(os.getenv(key, "").strip()),
+              "set" if os.getenv(key, "").strip() else "MISSING")
+    xurl = os.getenv("XURL_BIN", "").strip()
+    check("XURL_BIN 指向存在的原生 exe", bool(xurl) and Path(xurl).is_file(), xurl or "(unset)")
+    cfg = dprior.config()
+    check("全量域先验表已就位", cfg.table_loaded, dprior.table_path())
+    state_path = os.getenv("OPS_STATE_PATH", str(ROOT / quota.DEFAULT_STATE_PATH))
+    st = quota.load(state_path)
+    today = quota.utc_day()
+    check("今日未处于服务端拒绝停机", today not in st.halts, str(st.halts.get(today, "none")))
+    lock = state_path + ".lock"
+    check("没有其他 main.py 持有运行锁", not os.path.isfile(lock), lock)
+    info("DAILY_NOTE_CAP", os.getenv("DAILY_NOTE_CAP", "(unset -> 65)"))
+    info("MAX_POST_AGE_HOURS", os.getenv("MAX_POST_AGE_HOURS", "(unset -> 0, guard off)"))
+    print(f"\n=== 汇总：PASS={len(PASS)}  FAIL={len(FAIL)}  MANUAL={len(MANUAL)} ===")
+    if FAIL:
+        print("FAILED:", "; ".join(FAIL))
+        return 1
+    print("判定：live 前置条件齐备。")
+    return 0
+
+
 def main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Read-only 12/12 preflight")
+    ap.add_argument("--phase", choices=("admission", "live"), default="admission",
+                    help="admission(default)=切换前现状检查；live=切换后复核")
+    ap.add_argument("--route", choices=("A", "B"), default="A",
+                    help="live 复核时的模型路线：A=openweight，B=xai（见 MODEL-ROUTE.md）")
+    args = ap.parse_args()
+    if args.phase == "live":
+        return _live_phase(args.route)
+
     print("=== 12/12 计分期切换预检（只读，不改任何配置）===\n")
 
     print("--- A. 资格轮现状：必须保持正确口径 ---")

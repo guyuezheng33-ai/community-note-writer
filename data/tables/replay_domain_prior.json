@@ -1,0 +1,107 @@
+{
+  "generated_by": "src/offline/replay_domain_prior.py",
+  "event_files": [
+    "_acceptance_20261203_c\\exp_events.jsonl",
+    "_run_20261204\\events.jsonl",
+    "_run_20261204_pm2\\data\\ops\\events.jsonl",
+    "_run_20261204_pm\\data\\ops\\events.jsonl",
+    "_run_20261204_verify\\events.jsonl",
+    "note-writer\\data\\ops\\events.jsonl"
+  ],
+  "config": {
+    "target": -1.5,
+    "band": 0.1,
+    "low_threshold": 0.0,
+    "unknown_prior": 0.0805,
+    "low_penalty": 1.0,
+    "table_loaded": true
+  },
+  "posts_with_passed_candidate": 103,
+  "posts_with_2plus_passed": 63,
+  "selection_changed": 3,
+  "old_key_reproduces_history": {
+    "checkable": 103,
+    "reproduced": 102
+  },
+  "selected_with_low_domain": {
+    "old": 13,
+    "new": 10
+  },
+  "changed": [
+    {
+      "run_id": "20261201T063854Z-1d145a49",
+      "post_id": "2127117670910759068",
+      "file": "note-writer\\data\\ops\\events.jsonl",
+      "passed": 3,
+      "old_i": 2,
+      "new_i": 1,
+      "changed": true,
+      "old": {
+        "claim": -0.35413026809692383,
+        "low_share": 1.0,
+        "domains": [
+          "translate.com(unknown)"
+        ],
+        "text": "Afrikaans is not absent as a language; according to Translate.com, Afrikaans-to-English translation is made accessible. https://www.translate.com/afrikaans-english"
+      },
+      "new": {
+        "claim": -1.178856611251831,
+        "low_share": 0.0,
+        "domains": [
+          "translate.google.com(table)"
+        ],
+        "text": "Afrikaans is a language; according to Google Translate, the service translates between Afrikaans and more than 100 other languages. https://translate.google.com/?hl=af"
+      }
+    },
+    {
+      "run_id": "20261202T061202Z-cbd21500",
+      "post_id": "2127825171234902385",
+      "file": "note-writer\\data\\ops\\events.jsonl",
+      "passed": 2,
+      "old_i": 1,
+      "new_i": 0,
+      "changed": true,
+      "old": {
+        "claim": -0.9921251535415648,
+        "low_share": 1.0,
+        "domains": [
+          "ebshvac.com(unknown)"
+        ],
+        "text": "According to EBS HVAC, EBS is Engineered Building Systems, a commercial HVAC representative in PA, NY and WV. https://www.ebshvac.com/"
+      },
+      "new": {
+        "claim": -1.4256139993667605,
+        "low_share": 0.0,
+        "domains": [
+          "en.wikipedia.org(table)"
+        ],
+        "text": "The 'EBS' part is outdated: according to Wikipedia, the U.S. Emergency Broadcast System was replaced by the Emergency Alert System in 1997. https://en.wikipedia.org/wiki/Emergency_Broadcast_System"
+      }
+    },
+    {
+      "run_id": "20261203T094439Z-9686f509",
+      "post_id": "2128163287598542924",
+      "file": "note-writer\\data\\ops\\events.jsonl",
+      "passed": 3,
+      "old_i": 0,
+      "new_i": 2,
+      "changed": true,
+      "old": {
+        "claim": -1.5835812091827393,
+        "low_share": 1.0,
+        "domains": [
+          "stiltoncheese.co.uk(unknown)"
+        ],
+        "text": "Stilton Blue is not a generic British cheese; according to the Stilton Cheese site, it has European PDO status and can only be made in specific counties, including Derbyshire and Nottinghamshire. http"
+      },
+      "new": {
+        "claim": -1.521175980567932,
+        "low_share": 0.0,
+        "domains": [
+          "linkedin.com(table)"
+        ],
+        "text": "According to the Cabinet Office LinkedIn post, Hamish Falconer MP is the Minister for EU Relations, not an EU minister. https://www.linkedin.com/posts/cabinet-office_english-cheddar-cornish-yarg-stilt"
+      }
+    }
+  ]
+}

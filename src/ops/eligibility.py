@@ -9,10 +9,10 @@
 ISO 周或其他对齐，仅需改 SCORING_START 一处；quota.weekly_counts 的 ISO
 周口径保留作对照，不混用。
 
-另两条产品级保护（非官方原文，声明为产品规则）：
-  * 周中进度预警：当前周已过 e 天，提交数低于 100*e/7 的 80% 即 BEHIND。
-  * 连续 14 天 0 提交 → CRITICAL（写作者去活化风险；配额随 CRH rate 涨、
-    长期不写会失去节奏与配额，官方未给出去活化阈值，14 天是保守产品规则）。
+另两条保护：
+  * 周中进度预警（产品规则）：当前周已过 e 天，提交数低于 100*e/7 的 80% 即 BEHIND。
+  * 连续 14 天 0 提交 → CRITICAL。2026-12-05 起这是**官方事实**：14 天不活跃会暂停
+    API feed（见 AUDIT.md §1 事实基线）。更早的 N 天断线报警见 ops/guard.py。
 
 cap 自检：DAILY_NOTE_CAP × 7 < 100 时永远凑不满周线（admission 期 10/day
 = 70/周），必须在转正后上调 cap —— 本模块每次 run 显式提醒。
@@ -59,10 +59,13 @@ def weekly_progress(state: QuotaState, now: datetime | date | None = None) -> li
     """8 周逐周提交数（只统计计分期内的日子；期外提交不计入周线）。"""
     today = _as_date(now)
     counts = [0] * SCORING_WEEKS
+    test_days = getattr(state, "test_days", {}) or {}
     for day, posts in state.days.items():
         k = week_index(datetime.strptime(day, "%Y-%m-%d").date())
         if k is not None:
-            counts[k - 1] += len(posts)
+            # test-mode 提交不计入领奖周线（2026-12-05）：计分期里误开 TEST_MODE
+            # 时周进度必须显示 0，而不是把 test note 算成进度。
+            counts[k - 1] += max(0, len(posts) - len(test_days.get(day, [])))
     out = []
     for k in range(1, SCORING_WEEKS + 1):
         start, end = week_bounds(k)

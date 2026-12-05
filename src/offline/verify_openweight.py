@@ -331,9 +331,12 @@ def main() -> int:
         q = (params or {}).get("q", "")
         calls.append(q)
         if "fact check" in q:
+            # URL/title 带查询有信息词（politician/claim），满足增量相关性校验；
+            # 不改生产过滤，只让夹具代表真相关来源。
             return ('<div class="result web-result">'
                     '<a class="result__a" href="//duckduckgo.com/l/?uddg='
-                    'https%3A%2F%2Fwww.snopes.com%2Ffact-check%2Fx">snopes</a>'
+                    'https%3A%2F%2Fwww.snopes.com%2Ffact-check%2F'
+                    'politician-claim">Snopes fact check of politician claim</a>'
                     '</div>')
         return ""
     rf = research_urls("some viral claim about a politician", run_xurl=fail_xurl,

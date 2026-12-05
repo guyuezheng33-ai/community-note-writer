@@ -43,7 +43,7 @@ improving coverage"），「更少提交」只是 tie-break 1（总数打平才�
 | 分类 | 模型自由判断，可能写出 NM 风格注记 | 强制 M 类，无可纠错帖直接 skip | 源码 `note_ratings.py:738-743` 的 CRH 规则排除 NM；325 万条数据验证 |
 | 研究 | 一次 Grok 调用包办 | 强制研究顺序 + 来源核验 + 媒体 hedge | 官方 `collaborative-note-generator/prompts.py:413-801` |
 | 决策 | 写出即提交 | 字数 → 每个 URL 实测可达（200 或"存在但拒 bot"的 401/403/405/429；404/5xx 才算死链）→ 中性语言预筛 → `evaluate_note`，best-of-N（默认 3）择优 | 官方三个 evaluator 的判定方式 |
-| 选贴 | feed 顺序盲取 | 连续 suggestions 数量排序 | 119,516 条时间切分回测：产品口径 holdout Top-500 lift **2.177** [1.891–2.473]、AUC 0.6379（达标）；旧二值口径 1.185 仅作对照 |
+| 选贴 | feed 顺序盲取 | 连续 suggestions 数量排序 | 119,516 条时间切分回测：产品口径 holdout Top-500 lift **2.177** [1.891–2.473]、AUC 0.6379（达标，**旧 feed 口径**；12 月 feed 更新后无法重算，见根目录 SUBMISSION.md §5.1）；旧二值口径 1.185 仅作对照 |
 | 运营 | 无 | 65/day 硬上限、每帖幂等、在途名额预留、50 条滚动窗口、JSONL 成本审计 | 官网配额/准入/write-up 规则 |
 | 数据 | 无 | 离线派生：话题先验 / few-shot / ratings 淘汰指纹 | 公开数据的统计聚合 |
 | 合规 | — | 不训练任何 foundation model；全流程自动化，无 per-note 人工介入 | 赛事规则原文 |

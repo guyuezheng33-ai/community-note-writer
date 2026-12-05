@@ -15,6 +15,7 @@ from data_models import (
     PostWithContext,
     ProposedMisleadingNote,
 )
+from note_writer import provider as llm_provider
 from note_writer.llm_util import get_grok_search_json_response
 from note_writer.signals import get_signals
 
@@ -275,7 +276,8 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
     """candidate_index 只用于 openweight 的 best-of-N 多样化；其他 provider 忽略。"""
     desc = _get_post_with_context_description_for_prompt(post_with_context)
     src_authority, weak_only = 0, False
-    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight":
+    spec = llm_provider.current()
+    if spec.external_research:
         # openweight 模型无内置联网：先经外接检索拿真实来源注入 context，
         # 让离线模型可复用真实 URL、且数字可被 grounding 接地。检索失败返回空串，
         # 不伪造、不放宽闸门（离线 override 仍会强制 NOT ENOUGH EVIDENCE）。
@@ -328,7 +330,7 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
     # note（not supported/inaccurate 开头）全部 Medium、但都含具体事实。命中则
     # 定向重写一次，只替换 note_text；decision/tags/gate 判据一律不动。
     # 只作用 openweight；VAGUE_REWRITE=false 可关闭；重写异常一律保留原文。
-    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight" and \
+    if spec.self_check_rewrites and \
             os.getenv("VAGUE_REWRITE", "true").strip().lower() not in ("false", "0", "no"):
         from note_writer.text_features import correction_signal
         if correction_signal(note_text) == -1:
@@ -348,7 +350,7 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
     # 被 URL gate 正确拒绝、整条 note 丢弃）。检测 note 里不在注入来源白名单
     # 的 URL，命中则带纠正反馈重写一次；重写后必须仍通过白名单校验才采用，
     # 否则保留原文由 gate 正常拒绝——绝不放宽任何 gate 判据。
-    if os.getenv("LLM_PROVIDER", "xai").strip().lower() == "openweight" and \
+    if spec.self_check_rewrites and \
             os.getenv("URL_HALLUCINATION_REWRITE", "true").strip().lower() not in ("false", "0", "no"):
         from note_writer.text_features import hallucinated_urls
         if hallucinated_urls(note_text, desc):
