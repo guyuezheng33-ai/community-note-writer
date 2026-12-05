@@ -6,6 +6,7 @@
 3. plug 入 L0 派生信号：按帖子正文/引用正文 + 是否带媒体推断标签假设，再取对应
    历史高分 few-shot 桶；域名白名单经评估为有偏代理，**不**注入提示词。
 """
+import json
 import os
 import re
 
@@ -301,9 +302,18 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
 
     decision = response.get("decision")
     if decision is None:
+        # 诊断增强（不改任何判据）：真实批次出现过 keys=['id','input','name','type']
+        # 的 tool-call wrapper 被当成"缺 decision"，原始结构未落盘，无法判断里面
+        # 是否藏了有效 note。把解析后对象的截断 JSON 附在 error 里，下次可精确判定
+        # 该解 wrapper 还是确属无 note；仅增加可观测信息，不影响 decision/gate。
+        try:
+            shape = json.dumps(response, ensure_ascii=False)[:300]
+        except (TypeError, ValueError):
+            shape = repr(response)[:300]
         return NoteResult(
             post=post_with_context,
-            error=f"Model JSON missing 'decision': keys={sorted(response)[:8]}",
+            error=(f"Model JSON missing 'decision': keys={sorted(response)[:8]} "
+                   f"shape={shape}"),
             context_description=desc, source_authority=src_authority,
             weak_sources_only=weak_only,
         )
