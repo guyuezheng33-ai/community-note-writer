@@ -30,6 +30,17 @@ _URL_TOKEN_RE = re.compile(
 # X/Twitter 站内域名：另一个用户的帖子不是独立核查证据。
 _INTERNAL_HOSTS = ("x.com", "twitter.com", "t.co")
 
+# 2026-12-06 只读诊断：非独立核查证据的域名（社交媒体 UGC / 翻译词典 /
+# 内容农场样本站）。依据 104 条真实评分：High 5/51 引用，Medium 8/49；
+# 且现有排序键判输的 5 对同档 High/Medium 中，5/5 Medium 含此类域名、
+# 0/5 High 含。样本仅 13 条，按纪律只做检测与观测，不接 gate、不接排序键、
+# 不改任何判据；等 12/12 live 回执验证后再决定是否升级。
+_UNINDEPENDENT_HOSTS = (
+    "instagram.com", "facebook.com", "tiktok.com", "reddit.com", "youtube.com",
+    "translate.com", "swotpal.com", "medium.com", "blogspot.com",
+    "wikipedia.org", "quora.com", "pinterest.com",
+)
+
 # 2026-12-05 次级排序信号：真实 75 条评分里，基础 EXPLICIT_RE 只识别
 # 14/28 High；大量 High 纠错写成 "X, not Y" / "did not ..." / "is fabricated"，
 # 原正则要求 not 后面紧跟 according to/but 等触发词，因此漏掉。这里保留
@@ -63,6 +74,25 @@ def only_internal_sources(note_text: str) -> bool:
         if not any(host == d or host.endswith("." + d) for d in _INTERNAL_HOSTS):
             return False
     return True
+
+
+def weak_unindependent_sources(note_text: str) -> bool:
+    """True iff the note cites any social-UGC / dictionary / content-farm host.
+
+    DETECTION ONLY (2026-12-06): backed by 104 real scored notes — 5/51 High
+    vs 8/49 Medium cite one of these hosts, and in all 5 same-band High/Medium
+    pairs the current rank key loses, the Medium cites such a host while the
+    High does not. Sample is small (13 notes); this function is NOT wired into
+    any gate, rank key, or decision. It exists for log observability so the
+    12/12 live receipts can validate or refute the hypothesis before any
+    judgement changes. Notes with no URLs return False.
+    """
+    for u in _URL_TOKEN_RE.findall(note_text or ""):
+        host = re.sub(r"^https?://", "", u, flags=re.IGNORECASE).split("/", 1)[0]
+        host = host.split("@", 1)[-1].split(":", 1)[0].lower().removeprefix("www.")
+        if any(host == d or host.endswith("." + d) for d in _UNINDEPENDENT_HOSTS):
+            return True
+    return False
 
 
 def _norm_url(u: str) -> str:
