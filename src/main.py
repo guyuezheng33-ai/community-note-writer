@@ -267,7 +267,8 @@ def _note_domain_score(note_text: str, ctx) -> "dprior.NoteDomainScore":
 
 def candidate_rank_key(score: float | None, target: float, band: float, corr: int,
                        authority: int, domain_prior: float, domain_penalty: float,
-                       internal_only_penalty: float = 0.0) -> tuple:
+                       internal_only_penalty: float = 0.0,
+                       broad_corr: int = 0, multi_external: int = 0) -> tuple:
     """best-of-N 排序键（纯函数，离线回放与单测共用）。
 
     rank_score = claim_score - domain_penalty - internal_only_penalty。
@@ -277,11 +278,18 @@ def candidate_rank_key(score: float | None, target: float, band: float, corr: in
     是 x.com，而 4 Medium + 1 Low 是。另一个用户的帖子不是独立核查证据。
     两者都只降权、不拒绝：若某帖唯一过闸门的候选仍会被选中，覆盖率不变；
     gate 的硬地板 -2.5 判据不变。末位参数有默认值，旧调用（6 参数）保持兼容。
+
+    2026-12-05 次级 tie-break（不改变上面的 eff 主轴）：在原 corr 相等时，
+    先看广义纠错信号（原 EXPLICIT_RE 只识别 14/28 High），再看是否引用 >=2 个
+    独立外部 URL（High 10/37 vs Medium 3/38）。真实同 claim 分档 10 对
+    High/Medium：原键 4/10 胜，新键 7/10 胜且零倒退。可用
+    BROAD_CORRECTION_RANK / MULTI_SOURCE_RANK=false 分别关闭。
     """
     raw = score if score is not None else -1.0
     eff = raw - (domain_penalty or 0.0) - (internal_only_penalty or 0.0)
     return (eff >= target, math.floor(eff / band) if band > 0 else eff,
-            corr, authority, domain_prior, eff)
+            corr, broad_corr or 0, multi_external or 0,
+            authority, domain_prior, eff)
 
 
 def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = None):
@@ -306,7 +314,15 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     # 2026-12-05：唯一来源为 X 站内帖的候选降权（75 条真实评分：High 0/48、
     # Medium/Low 5/5）。只降权不拒绝；INTERNAL_SOURCE_PENALTY=0 可关闭。
     internal_penalty = float(os.getenv("INTERNAL_SOURCE_PENALTY", "1.0") or 0.0)
-    from note_writer.text_features import correction_signal, only_internal_sources
+    # 2026-12-05 次级 tie-break 开关：默认开，回滚只需设 false，不动 gate。
+    broad_on = os.getenv("BROAD_CORRECTION_RANK", "true").strip().lower() not in ("false", "0", "no")
+    multi_on = os.getenv("MULTI_SOURCE_RANK", "true").strip().lower() not in ("false", "0", "no")
+    from note_writer.text_features import (
+        broad_correction_signal,
+        correction_signal,
+        multi_external_sources,
+        only_internal_sources,
+    )
 
     best, best_result, best_key = None, None, None
     last_failed = None
@@ -317,11 +333,14 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
         ds = _note_domain_score(candidate.note_text, ctx)
         domain_prior = _note_domain_prior(candidate.note_text)
         corr = correction_signal(candidate.note_text)
+        broad_corr = broad_correction_signal(candidate.note_text) if broad_on else 0
+        multi_ext = int(multi_external_sources(candidate.note_text)) if multi_on else 0
         authority = getattr(candidate, "source_authority", 0)
         internal_only = only_internal_sources(candidate.note_text)
         int_pen = internal_penalty if internal_only else 0.0
         key = candidate_rank_key(g.claim_opinion_score, target, band, corr, authority,
-                                 domain_prior, ds.penalty, int_pen) if g.passed else None
+                                 domain_prior, ds.penalty, int_pen,
+                                 broad_corr, multi_ext) if g.passed else None
         _log(ctx, "gate", post_id, candidate=i, decision="passed" if g.passed else "gated",
              reason=g.reason, claim_score=g.claim_opinion_score,
              url_valid=g.url_valid, url_detail=g.url_detail, char_count=g.char_count,
@@ -331,6 +350,7 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
              source_authority=authority,
              weak_sources_only=getattr(candidate, "weak_sources_only", False),
              rank_score=(round(key[-1], 4) if key else None), correction_signal=corr,
+             broad_correction_signal=broad_corr, multi_external_sources=multi_ext,
              internal_only_sources=internal_only, internal_only_penalty=int_pen,
              **ds.as_log())
         if not g.passed:

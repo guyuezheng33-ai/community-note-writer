@@ -19,10 +19,28 @@ VAGUE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_URL_TOKEN_RE = re.compile(r"https?://[^\s\]\)>\"'，。；]+", re.IGNORECASE)
+# 与 gate.URL_RE 同步：允许 URL slug 内含成对括号（Ballotpedia 条目
+# `..._(2026)` 曾被旧正则截断成一个 404 死链，被 URL gate 误杀）。括号内
+# 不允许空白或嵌套括号，尾随的裸 `)` 不入户，避免 markdown `[t](url)` 尾巴。
+_URL_TOKEN_RE = re.compile(
+    r"https?://(?:[^\s\]\)>\"'()，。；（）]|\([^\s\]\)>\"'()，。；（）]*\))+",
+    re.IGNORECASE,
+)
 
 # X/Twitter 站内域名：另一个用户的帖子不是独立核查证据。
 _INTERNAL_HOSTS = ("x.com", "twitter.com", "t.co")
+
+# 2026-12-05 次级排序信号：真实 75 条评分里，基础 EXPLICIT_RE 只识别
+# 14/28 High；大量 High 纠错写成 "X, not Y" / "did not ..." / "is fabricated"，
+# 原正则要求 not 后面紧跟 according to/but 等触发词，因此漏掉。这里保留
+# correction_signal() 原语义（它同时驱动空泛否定重写，不能动），新增一个
+# 只用于 best-of-N tie-break 的广义信号；VAGUE_RE 仍优先判 -1。
+_BROAD_EXPLICIT_RE = re.compile(
+    r"\b(?:not|never)\b"
+    r"|\b(?:isn't|wasn't|aren't|weren't|doesn't|didn't|hasn't|haven't|hadn't|cannot|can't)\b"
+    r"|\b(?:fabricated|hoax|fake|baseless|misreading|rumou?r)\b",
+    re.IGNORECASE,
+)
 
 
 def only_internal_sources(note_text: str) -> bool:
@@ -32,9 +50,9 @@ def only_internal_sources(note_text: str) -> bool:
     Evidence (_analysis_official_notes.json, 75 scored notes, 2026-12-05):
     0/48 High notes cite x.com as their sole URL; 4 Medium + 1 Low do.
     A lone post by another X user is the poster's own platform, not independent
-    corroboration. This is a DETECTION signal only: it triggers one rewrite in
-    write_note; it never rejects a note or changes any gate threshold. Notes
-    with zero URLs or with any external URL are left untouched.
+    corroboration. This is a DETECTION signal only: it feeds the best-of-N
+    ranking penalty in main; it never rejects a note or changes any gate
+    threshold. Notes with zero URLs or with any external URL are untouched.
     """
     urls = _URL_TOKEN_RE.findall(note_text or "")
     if not urls:
@@ -48,8 +66,14 @@ def only_internal_sources(note_text: str) -> bool:
 
 
 def _norm_url(u: str) -> str:
-    """Normalise only trailing punctuation / fragment; never alter the slug."""
-    u = (u or "").strip().rstrip(".,;:!?)>")
+    """Normalise trailing punctuation / fragment; keep balanced `(...)` slugs."""
+    u = (u or "").strip()
+    while u and u[-1] in ".,;:!?>":
+        u = u[:-1]
+    # 只剥掉未配对的右括号（markdown 尾括号）；`..._(2026)` 这类成对括号
+    # 是 URL slug 的一部分，不能剥，否则白名单比对会假报幻觉 URL。
+    while u.endswith(")") and u.count(")") > u.count("("):
+        u = u[:-1]
     u = u.split("#", 1)[0]
     return u.rstrip("/")
 
@@ -91,4 +115,44 @@ def correction_features(text: str) -> dict:
         "explicit_correction": bool(EXPLICIT_RE.search(text or "")),
         "vague_negation": bool(VAGUE_RE.search(text or "")),
         "signal": correction_signal(text),
+        "broad_explicit_correction": bool(_BROAD_EXPLICIT_RE.search(text or "")),
+        "broad_signal": broad_correction_signal(text),
     }
+
+
+def broad_correction_signal(text: str) -> int:
+    """次级纠错信号：保留空泛否定优先，扩大明确纠错的召回。
+
+    只用于 best-of-N 的次级 tie-break；`correction_signal()` 仍驱动空泛否定
+    重写，语义不变。真实 61 条已评分提交的同一 claim 分档 10 对 High/Medium
+    中，基础信号 4/10 胜，加入本信号 + 多外部来源后 7/10 且零倒退。
+    """
+    if VAGUE_RE.search(text or ""):
+        return -1
+    return 1 if _BROAD_EXPLICIT_RE.search(text or "") else 0
+
+
+def external_source_count(text: str) -> int:
+    """note 引用的独立外部 URL 数（X/Twitter 站内帖不计为独立来源）。
+
+    真实 75 条评分：High 10/37、Medium 3/38 引用 >=2 个外部来源；在 claim
+    分数相同的 10 对 High/Medium 中，多外部来源信号贡献 2 个净胜且零倒退。
+    只用作同分档 tie-break，绝不改变 gate、claim_score 或覆盖率。
+    """
+    n = 0
+    seen: set[str] = set()
+    for u in _URL_TOKEN_RE.findall(text or ""):
+        key_url = _norm_url(u)
+        if key_url in seen:
+            continue
+        seen.add(key_url)
+        host = re.sub(r"^https?://", "", u, flags=re.IGNORECASE).split("/", 1)[0]
+        host = host.split("@", 1)[-1].split(":", 1)[0].lower()
+        if not any(host == d or host.endswith("." + d) for d in _INTERNAL_HOSTS):
+            n += 1
+    return n
+
+
+def multi_external_sources(text: str) -> bool:
+    """是否引用 >=2 个独立外部 URL；只用于排序 tie-break。"""
+    return external_source_count(text) >= 2
