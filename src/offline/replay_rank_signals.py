@@ -33,6 +33,7 @@ from note_writer.text_features import (
     broad_correction_signal,
     correction_signal,
     multi_external_sources,
+    weak_unindependent_sources,
 )
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -76,6 +77,7 @@ def _load() -> list[dict]:
             "base": correction_signal(text),
             "broad": broad_correction_signal(text),
             "multi": int(multi_external_sources(text)),
+            "weak": int(weak_unindependent_sources(text)),
         })
     return rows
 
@@ -94,6 +96,7 @@ def _key(row: dict, refined: bool) -> tuple:
         corr=row["base"], authority=0, domain_prior=0.0, domain_penalty=0.0,
         broad_corr=row["broad"] if refined else 0,
         multi_external=row["multi"] if refined else 0,
+        weak_source=row["weak"] if refined else 0,
     )
 
 
