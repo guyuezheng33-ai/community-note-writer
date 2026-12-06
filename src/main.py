@@ -268,7 +268,8 @@ def _note_domain_score(note_text: str, ctx) -> "dprior.NoteDomainScore":
 def candidate_rank_key(score: float | None, target: float, band: float, corr: int,
                        authority: int, domain_prior: float, domain_penalty: float,
                        internal_only_penalty: float = 0.0,
-                       broad_corr: int = 0, multi_external: int = 0) -> tuple:
+                       broad_corr: int = 0, multi_external: int = 0,
+                       weak_source: int = 0) -> tuple:
     """best-of-N 排序键（纯函数，离线回放与单测共用）。
 
     rank_score = claim_score - domain_penalty - internal_only_penalty。
@@ -284,11 +285,18 @@ def candidate_rank_key(score: float | None, target: float, band: float, corr: in
     独立外部 URL（High 10/37 vs Medium 3/38）。真实同 claim 分档 10 对
     High/Medium：原键 4/10 胜，新键 7/10 胜且零倒退。可用
     BROAD_CORRECTION_RANK / MULTI_SOURCE_RANK=false 分别关闭。
+
+    2026-12-07 弱来源同档次级 tie-break：note 文本引用 instagram/reddit/translate.com
+    等非独立宿主时降权，**只放在 claim 分档之后**，绝不跨档压过更高 claim 的候选。
+    依据 89/103/104/109 四套真实评分快照：同档 High-first 分别 7→10、12→15、
+    12→15、12→15，全部零倒退；跨分档全对也各 +3 且零倒退。全局 AUC 反而为
+    0.472（新增 1 条 High 含 instagram.com 但 claim=2.023 且处于独高分档），
+    因此只做同档次级排序，不动 gate。可用 WEAK_SOURCE_RANK=false 回滚。
     """
     raw = score if score is not None else -1.0
     eff = raw - (domain_penalty or 0.0) - (internal_only_penalty or 0.0)
     return (eff >= target, math.floor(eff / band) if band > 0 else eff,
-            corr, broad_corr or 0, multi_external or 0,
+            -(weak_source or 0), corr, broad_corr or 0, multi_external or 0,
             authority, domain_prior, eff)
 
 
@@ -317,11 +325,13 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     # 2026-12-05 次级 tie-break 开关：默认开，回滚只需设 false，不动 gate。
     broad_on = os.getenv("BROAD_CORRECTION_RANK", "true").strip().lower() not in ("false", "0", "no")
     multi_on = os.getenv("MULTI_SOURCE_RANK", "true").strip().lower() not in ("false", "0", "no")
+    weak_on = os.getenv("WEAK_SOURCE_RANK", "true").strip().lower() not in ("false", "0", "no")
     from note_writer.text_features import (
         broad_correction_signal,
         correction_signal,
         multi_external_sources,
         only_internal_sources,
+        weak_unindependent_sources,
     )
 
     best, best_result, best_key = None, None, None
@@ -335,12 +345,13 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
         corr = correction_signal(candidate.note_text)
         broad_corr = broad_correction_signal(candidate.note_text) if broad_on else 0
         multi_ext = int(multi_external_sources(candidate.note_text)) if multi_on else 0
+        weak_source = int(weak_unindependent_sources(candidate.note_text)) if weak_on else 0
         authority = getattr(candidate, "source_authority", 0)
         internal_only = only_internal_sources(candidate.note_text)
         int_pen = internal_penalty if internal_only else 0.0
         key = candidate_rank_key(g.claim_opinion_score, target, band, corr, authority,
                                  domain_prior, ds.penalty, int_pen,
-                                 broad_corr, multi_ext) if g.passed else None
+                                 broad_corr, multi_ext, weak_source) if g.passed else None
         _log(ctx, "gate", post_id, candidate=i, decision="passed" if g.passed else "gated",
              reason=g.reason, claim_score=g.claim_opinion_score,
              url_valid=g.url_valid, url_detail=g.url_detail, char_count=g.char_count,
@@ -349,6 +360,7 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
              below_target=g.below_target,
              source_authority=authority,
              weak_sources_only=getattr(candidate, "weak_sources_only", False),
+             weak_source_rank=weak_source,
              rank_score=(round(key[-1], 4) if key else None), correction_signal=corr,
              broad_correction_signal=broad_corr, multi_external_sources=multi_ext,
              internal_only_sources=internal_only, internal_only_penalty=int_pen,
