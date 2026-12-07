@@ -135,6 +135,11 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
         parts.append(f"eligibility: week {k}/{SCORING_WEEKS} · {w['count']}/{WEEK_TARGET} "
                      f"(met {met}/{SCORING_WEEKS}, need {WEEKS_NEEDED})")
         parts.append(f"pace={pace_status(state, today)}")
+        # 周线余量可观测性（2026-12-08）：cap×7−WEEK_TARGET 是每周能承受
+        # 拒答/gate/候选不足波动的容错条数。纯展示，不改任何判据或 cap 值。
+        # 负余量已由下方 cap×7<100 专门预警覆盖，不在此重复显示。
+        if limit * 7 >= WEEK_TARGET:
+            parts.append(f"week_headroom=+{limit * 7 - WEEK_TARGET}")
         if not eligibility_possible(state, today):
             parts.append("IMPOSSIBLE: >=6 weeks can no longer be met")
     streak = zero_submission_streak(state, today)

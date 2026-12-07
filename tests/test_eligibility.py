@@ -116,6 +116,19 @@ class Alerts(unittest.TestCase):
         self.assertIn("60/100", line)
         self.assertIn("met 1/8", line)
 
+    def test_format_line_week_headroom_cap15(self):
+        line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=15)
+        self.assertIn("week_headroom=+5", line)  # 15*7-100
+
+    def test_format_line_no_headroom_below_line(self):
+        line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=10)
+        self.assertNotIn("week_headroom", line)  # 负余量由 cap*7<100 预警覆盖
+        self.assertIn("< 100", line)
+
+    def test_format_line_no_headroom_off_period(self):
+        line = el.format_line(QuotaState(), date(2026, 11, 28), cap=15)
+        self.assertNotIn("week_headroom", line)  # 计分期外不显示，避免误导
+
 
 if __name__ == "__main__":
     unittest.main()
