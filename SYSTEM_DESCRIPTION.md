@@ -123,7 +123,7 @@ upper bound. `.env` is gitignored; no credential or price variable is committed.
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/verify_selector_product.py` → `data/tables/selector_current.json`
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/replay_coverage.py` → `data/tables/replay_coverage.json`
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/verify_weak_source_rank.py` → snapshot replay
-- `PYTHONPATH=src .venv\Scripts\python.exe src/offline/summarize_cost.py` → token totals, `PENDING_BILL`
+- `PYTHONPATH=src .venv\Scripts\python.exe src/offline/summarize_cost.py` → token totals + priced USD (set `NOTE_USD_PER_1K_*` as above; with prices unset it correctly prints `PENDING_BILL`)
 - `PYTHONPATH=src .venv\Scripts\python.exe src/ops/live_crh_monitor.py --dry-shape` → CRH口径 self-check
 
 Boundaries: proxy cohorts are not official placements; no award claims; live CRH and
