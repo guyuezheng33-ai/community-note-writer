@@ -174,6 +174,20 @@ Check the login.
 xurl auth status    # should show "OAuth1: Configured"
 ```
 
+**Recovery (observed 2026-12-10).** If the npm-global prefix directory is wiped outside
+this project, `xurl.exe` disappears and every API call fails with `xurl is not installed`.
+This is an environment failure, not "no official receipts". Recovery:
+
+```bash
+npm config get prefix                       # current: D:\OpenClaw\npm-global
+npm install -g @xdevplatform/xurl           # reinstalls the native binary in ~33s
+xurl auth status                            # must show oauth1 ✓ (OAuth1 creds live in %USERPROFILE%)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\selfcheck.ps1   # all four checks PASS
+```
+
+The `XURL_BIN` value in `.env` stays the same after reinstall. Run `scripts/selfcheck.ps1`
+before the first run each day; it fails loudly if the binary, auth, lock or quota is wrong.
+
 #### A.2 Install the writer
 
 1. Install [uv](https://docs.astral.sh/uv/), the Python package manager the repo uses. It installs Python 3.12 for you if needed.
