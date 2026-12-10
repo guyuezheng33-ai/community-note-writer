@@ -91,12 +91,29 @@ aggregated by the **same** function the audit path uses
 | Output tokens | 1,735,815 |
 | Mean LLM latency | 55,259.5 ms |
 
-**Dollar amount: `PENDING_BILL`.** Unit prices are deliberately not hard-coded;
-`NOTE_USD_PER_1K_INPUT` / `NOTE_USD_PER_1K_OUTPUT` are unset in `.env`, so
-`estimated_cost_usd = None` — no figure is guessed. X API costs follow the
-organizer's credit allocation and are not measured locally. Once the provider billing
-page is read and the two unit-price variables are set, the same script emits a
-reproducible dollar figure without changing any code.
+**Dollar amount: ≈ $4.24 USD** (`estimated_cost_usd = 4.241507` in
+`_claude/cost_summary.json`, reproduced by `src/offline/summarize_cost.py`).
+
+Unit prices are from the **official** Alibaba Cloud Model Studio list-price page for
+`qwen3.8-27b`, region **China (Beijing)** — the endpoint actually used
+(`dashscope.aliyuncs.com`, see `AI_DISCLOSURE.md`):
+
+| Billing item | Official list price | Per 1K token (configured) | Source |
+|---|---|---|---|
+| Input | 0.424 USD / million tokens | `NOTE_USD_PER_1K_INPUT=0.000424` | `alibabacloud.com/help/en/model-studio/qwen3-8-27b` (updated 2026-12-07) |
+| Output | 1.696 USD / million tokens | `NOTE_USD_PER_1K_OUTPUT=0.001696` | same |
+
+Cross-check: the Chinese official page (`help.aliyun.cn/zh/model-studio/qwen3-8-27b`,
+updated 2026-12-02) lists the same Beijing price as 3 / 12 CNY per million tokens
+(≈ 7.075 CNY/USD). Singapore/international prices (0.5 / 3 USD per million) are
+**not** used — the project does not call that region.
+
+The dollar figure is computed only from measured token counts × official list price:
+`3,060,294/1000 × 0.000424 + 1,735,815/1000 × 0.001696 = $4.241507`. It excludes
+promotions (official pages state list prices exclude limited-time offers) and X API
+costs (covered by the organizer's credit allocation, not measured locally). Cache-hit
+tokens, if any, are priced at the higher non-cache rate, so this is a conservative
+upper bound. `.env` is gitignored; no credential or price variable is committed.
 
 ---
 
