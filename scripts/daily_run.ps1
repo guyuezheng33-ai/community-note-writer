@@ -26,6 +26,19 @@ if ($testMode -ne 'false') {
 
 $py = Join-Path $repo '.venv\Scripts\python.exe'
 
+# 2.0) 清理僵尸运行锁（2026-12-12）：上一轮若被强杀/断电，会留下 state.json.lock，
+#      preflight 会判 FAIL，当天后面每个窗口都被跳过，等于整天停摆。
+#      这里只在「没有 main.py 进程在跑」时才删，不会打断真实运行。
+$lock = Join-Path $repo 'data\ops\state.json.lock'
+if (Test-Path -LiteralPath $lock) {
+    $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+               Where-Object { $_.CommandLine -like '*main.py*' })
+    if ($alive.Count -eq 0) {
+        Remove-Item -LiteralPath $lock -Force
+        Write-Alert "STALE LOCK removed (no main.py process was running)."
+    }
+}
+
 # 2) live 前置检查：任何 FAIL 都停手（12-10 出现过 xurl 被外部清空）
 $pre = & $py 'src\offline\preflight_dec12.py' --phase live --route A 2>&1
 $preText = $pre -join "`n"
