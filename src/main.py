@@ -77,6 +77,33 @@ def feed_target(cap: int | None = None, expected_yield: float | None = None) -> 
     return min(target, ceiling)
 
 
+def coverage_k(remaining: int, hit_rate: float | None = None, available: int | None = None) -> int:
+    """覆盖度 Top-K：为填满剩余配额，最多处理多少条帖子。
+
+    2026-12-11 真实 live 首批的教训：旧逻辑把 K 直接设成「剩余配额」，隐含假设
+    「一帖产一条 note」。真实命中率只有约 0.1–0.2（7 帖出 1 条），于是一天跑
+    20 帖、出 2 条就收工，cap=20 全天空转。这里按实测命中率放大候选帖数，
+    只改「处理多少帖」，不改 selection_score / gate / 阈值。
+
+    EXPECTED_POST_HIT_RATE 默认 1.0，即完全保持旧行为；小于 1 才放大。
+    上限仍然是 MAX_FEED_POSTS 与 feed 实到数量中的较小者。
+    """
+    if remaining <= 0:
+        return 0
+    r = hit_rate
+    if r is None:
+        try:
+            r = float(os.getenv("EXPECTED_POST_HIT_RATE", "1.0"))
+        except ValueError:
+            r = 1.0
+    r = min(max(r, 0.05), 1.0)
+    k = remaining if r >= 1.0 else math.ceil(remaining / r)
+    k = min(k, _env_int("MAX_FEED_POSTS", 200))
+    if available is not None:
+        k = min(k, available)
+    return max(k, 0)
+
+
 def summarize_gated(outcomes: list[tuple]) -> Counter:
     """仅可观测：按失败原因给 gated 结果分类，不改变任何 gate 判据。
 
@@ -644,17 +671,31 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         print(f"  Daily quota used: {quota.daily_count(state, today)}/{quota.today_cap(state, today)} (UTC)")
         _print_guard(state, test_mode)
         return
-    if len(posts) > remaining:
-        print(f"Coverage Top-K: {len(posts)} ranked posts -> top {remaining} (remaining daily quota)")
-        posts = posts[:remaining]
+    k_target = coverage_k(remaining, available=len(posts))
+    if len(posts) > k_target:
+        print(f"Coverage Top-K: {len(posts)} ranked posts -> top {k_target} "
+              f"(remaining quota {remaining}, hit-rate {min(max(float(os.getenv('EXPECTED_POST_HIT_RATE', '1.0') or 1.0), 0.05), 1.0):.2f})")
+        posts = posts[:k_target]
+    # 时间预算：无人值守跑批要在计划任务的 2 小时超时前自己收尾，不能跑到一半
+    # 被强杀（强杀会留下未写完的 run 记录）。RUN_BUDGET_MINUTES=0 表示不限。
+    budget_min = float(os.getenv("RUN_BUDGET_MINUTES", "0") or 0)
+    deadline = (time.monotonic() + budget_min * 60) if budget_min > 0 else None
     outcomes = []
-    if concurrency > 1:
-        with ThreadPoolExecutor(max_workers=concurrency) as ex:
-            futures = [ex.submit(_worker, p, dry_run, test_mode, ctx) for p in posts]
-            outcomes = [f.result() for f in futures]
-    else:
-        for p in posts:
-            outcomes.append(_worker(p, dry_run, test_mode, ctx))
+    step = max(1, concurrency)
+    for i in range(0, len(posts), step):
+        if deadline is not None and time.monotonic() > deadline:
+            left = len(posts) - i
+            print(f"Run budget {budget_min:.0f} min reached; stopping with {left} posts "
+                  "unprocessed (already-submitted notes are final).")
+            _log(ctx, "run", "-", decision="budget_exhausted", skipped=left)
+            break
+        chunk = posts[i:i + step]
+        if concurrency > 1:
+            with ThreadPoolExecutor(max_workers=concurrency) as ex:
+                futures = [ex.submit(_worker, p, dry_run, test_mode, ctx) for p in chunk]
+                outcomes.extend(f.result() for f in futures)
+        else:
+            outcomes.extend(_worker(p, dry_run, test_mode, ctx) for p in chunk)
 
     c = Counter(o[0] for o in outcomes)
     print("\n=== RUN SUMMARY ===")
