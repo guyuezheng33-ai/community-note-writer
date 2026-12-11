@@ -64,7 +64,7 @@ during the scoring period. See `AI_DISCLOSURE.md` for the model-size audit.
   regressions; broad-correction AUC 0.634 ≥ 0.610 floor
   (`src/offline/verify_weak_source_rank.py`). Any CRH regression is reverted with
   `WEAK_SOURCE_RANK=false`.
-- **Invariants**: 255 unit tests pass; ruff clean (`src/`, `tests/`).
+- **Invariants**: 269 unit tests pass; ruff clean (`src/`, `tests/`).
 
 ## 3. Hardware Required
 
@@ -119,7 +119,7 @@ upper bound. `.env` is gitignored; no credential or price variable is committed.
 
 ## Reproduce (from `note-writer/`)
 
-- `PYTHONPATH=src .venv\Scripts\python.exe -m unittest discover -s tests -t .` → `Ran 255 tests ... OK`
+- `PYTHONPATH=src .venv\Scripts\python.exe -m unittest discover -s tests -t .` → `Ran 269 tests ... OK`
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/verify_selector_product.py` → `data/tables/selector_current.json`
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/replay_coverage.py` → `data/tables/replay_coverage.json`
 - `PYTHONPATH=src .venv\Scripts\python.exe src/offline/verify_weak_source_rank.py` → snapshot replay
