@@ -1,4 +1,4 @@
-﻿# NoteRefiner daily scored run — registered as Windows scheduled task at 08:05 local.
+﻿# NoteRefiner daily scored run - Windows scheduled task, three daily windows: 12:35 / 17:05 / 21:05 local.
 # 目标：UTC 日界（北京 08:00）之后尽快跑完当天配额；失败要留痕，不静默。
 $ErrorActionPreference = 'Stop'
 $repo = 'D:\桌面\Writing Agents for Community Notes\note-writer'
@@ -20,7 +20,7 @@ function Write-Alert([string]$msg) {
 $envText = Get-Content (Join-Path $repo '.env') -Raw
 $testMode = [regex]::Match($envText, '(?m)^TEST_MODE\s*=\s*(\S+)').Groups[1].Value
 if ($testMode -ne 'false') {
-    Write-Alert "SKIP: TEST_MODE=$testMode. Flip .env (TEST_MODE=false) before 08:00, then rerun manually."
+    Write-Alert "SKIP: TEST_MODE=$testMode. Flip .env (TEST_MODE=false), then rerun manually."
     exit 2
 }
 
