@@ -1,0 +1,43 @@
+﻿# NoteRefiner daily scored run — registered as Windows scheduled task at 08:05 local.
+# 目标：UTC 日界（北京 08:00）之后尽快跑完当天配额；失败要留痕，不静默。
+$ErrorActionPreference = 'Stop'
+$repo = 'D:\桌面\Writing Agents for Community Notes\note-writer'
+Set-Location -LiteralPath $repo
+$env:PYTHONPATH = 'src'
+$env:PYTHONIOENCODING = 'utf-8'
+
+$alertDir = Join-Path $repo 'data\ops\alerts'
+$dailyDir = Join-Path $repo 'data\ops\daily'
+New-Item -ItemType Directory -Force -Path $alertDir, $dailyDir | Out-Null
+$stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd_HHmm')
+
+function Write-Alert([string]$msg) {
+    $p = Join-Path $alertDir "alert_$stamp.txt"
+    "[$(Get-Date -Format s)] $msg" | Tee-Object -FilePath $p -Append
+}
+
+# 1) 必须是 live 模式；否则不跑，避免把当天额度浪费在 test-mode
+$envText = Get-Content (Join-Path $repo '.env') -Raw
+$testMode = [regex]::Match($envText, '(?m)^TEST_MODE\s*=\s*(\S+)').Groups[1].Value
+if ($testMode -ne 'false') {
+    Write-Alert "SKIP: TEST_MODE=$testMode. Flip .env (TEST_MODE=false) before 08:00, then rerun manually."
+    exit 2
+}
+
+$py = Join-Path $repo '.venv\Scripts\python.exe'
+
+# 2) live 前置检查：任何 FAIL 都停手（12-10 出现过 xurl 被外部清空）
+$pre = & $py 'src\offline\preflight_dec12.py' --phase live --route A 2>&1
+$preText = $pre -join "`n"
+if ($preText -match 'FAIL=[1-9]') {
+    Write-Alert "PREFLIGHT FAILED:`n$preText"
+    exit 3
+}
+
+# 3) 主程序
+$log = Join-Path $dailyDir "run_$stamp.txt"
+& $py 'src\main.py' --report 2>&1 | Tee-Object -FilePath $log
+$code = $LASTEXITCODE
+"exit=$code" | Out-File -Append -Encoding utf8 $log
+if ($code -ne 0) { Write-Alert "RUN EXIT=$code. See $log" }
+exit $code
