@@ -511,13 +511,21 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
 
     # Reserve under the lock so concurrent workers cannot both pass the cap.
     state, lock = ctx["state"], ctx["lock"]
+    run_cap = int(ctx.get("run_cap") or 0)
     with lock:
-        ok, reason = quota.reserve(state, post_id) if ctx.get("allow_submit", True) else (True, "ok")
+        # 本轮额度：并发 worker 可能同时通过 gate，必须在锁内再判一次，
+        # 否则一轮会溢出到 concurrency 条（12-12 彩排实测溢出 1 条）。
+        if run_cap and int(ctx.get("run_submitted", 0)) >= run_cap:
+            ok, reason = False, "run_note_cap"
+        elif ctx.get("allow_submit", True):
+            ok, reason = quota.reserve(state, post_id)
+        else:
+            ok, reason = True, "ok"
     if not ok:
         lines.append(f"\n*SKIPPED BY QUOTA/IDEMPOTENCY*: {reason}\n")
         print("".join(lines) + "\n")
         _log(ctx, "submit", post_id, decision="blocked", reason=reason)
-        return ("blocked", reason)
+        return ("blocked" if reason != "run_note_cap" else "run_cap", reason)
 
     try:
         response = submit_note(note=note, test_mode=test_mode, verbose_if_failed=False)
@@ -549,6 +557,7 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
 
     with lock:
         quota.commit(state, post_id, test_mode=test_mode)
+        ctx["run_submitted"] = int(ctx.get("run_submitted", 0)) + 1
         # 每次成功立即落盘：进程中途崩溃也不会丢 seen（跨进程/跨天幂等）。
         _persist_state(ctx)
     lines.append(f"\n*SUCCESSFULLY SUBMITTED NOTE*  id={note_id}\n")
@@ -752,6 +761,8 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     outcomes = []
     step = max(1, concurrency)
     per_run_cap = _notes_per_run_cap()
+    ctx["run_cap"] = per_run_cap
+    ctx["run_submitted"] = 0
     for i in range(0, len(posts), step):
         # 本轮提交数封顶（见 _notes_per_run_cap）：dry-run 不计，只统计真实提交。
         if per_run_cap:
