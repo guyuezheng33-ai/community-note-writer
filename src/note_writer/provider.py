@@ -54,7 +54,9 @@ PROVIDERS: dict[str, ProviderSpec] = {
     ),
 }
 
-DEFAULT_PROVIDER = "xai"
+# 默认路线 = A（openweight, Qwen3.8-27B）。计分与 bonus 申报都以此为准；
+# 未设置 LLM_PROVIDER 时不允许静默回落到闭源 grok（那会直接失去 bonus 资格）。
+DEFAULT_PROVIDER = "openweight"
 
 
 def name() -> str:

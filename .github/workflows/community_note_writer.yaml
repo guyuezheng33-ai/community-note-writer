@@ -1,4 +1,4 @@
-name: Starter AI Note Writer
+name: NoteRefiner AI Note Writer (Qwen3.8-27B)
 
 on:
   # Run by hand from the Actions tab: Actions > Starter AI Note Writer > Run workflow
@@ -62,8 +62,15 @@ jobs:
           NUM_POSTS: ${{ inputs.num_posts || '10' }}
           CONCURRENCY: ${{ inputs.concurrency || '1' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
-          # Secret, stored under Settings > Secrets and variables > Actions > Secrets
-          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          # Model route A: open-weight Qwen3.8-27B (Dense 27B, total = active),
+          # eligible for both <50B bonus tiers. Do not switch to a closed model here.
+          LLM_PROVIDER: openweight
+          OPENWEIGHT_MODEL: qwen3.8-27b
+          # Secret: Settings > Secrets and variables > Actions > Secrets
+          OPENWEIGHT_API_KEY: ${{ secrets.OPENWEIGHT_API_KEY }}
+          # Variable: OpenAI-compatible endpoint of the model host
+          # (Settings > Secrets and variables > Actions > Variables)
+          OPENWEIGHT_BASE_URL: ${{ vars.OPENWEIGHT_BASE_URL }}
           # Variable, stored under Settings > Secrets and variables > Actions > Variables.
           # Leave it unset (or "true") until X admits your writer, then set it to "false".
           TEST_MODE: ${{ vars.TEST_MODE || 'true' }}
