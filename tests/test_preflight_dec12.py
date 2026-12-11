@@ -96,5 +96,10 @@ class TestPreflightIsReadOnly(TestCase):
         before = {p: _sha(p) for p in targets}
         r = _run({})
         after = {p: _sha(p) for p in targets}
-        assert r.returncode == 0, r.stdout
+        # 2026-12-11 切 live 后，admission 预检按设计会 FAIL（资格轮要求
+        # TEST_MODE=true，live 期正确口径是 false）。这里校验的是"只读"这条纪律，
+        # 不是资格轮结论，所以接受 0/1，但要求预检完整跑完（有汇总行），
+        # 崩溃或异常退出仍会失败。
+        assert r.returncode in (0, 1), r.stdout
+        assert "=== 汇总：" in r.stdout, r.stdout
         assert before == after, "preflight must not write any config/state file"

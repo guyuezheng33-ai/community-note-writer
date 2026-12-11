@@ -24,6 +24,19 @@ _MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 _BASE_DELAY = float(os.getenv("LLM_RETRY_DELAY", "1.0"))
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
+
+def _llm_timeout() -> int:
+    """单次尝试的读超时（秒）。
+
+    2026-12-11 真实 live 批次里出现过一条候选 549 秒才返回：300 秒超时 + 一次重试
+    叠加。无人值守运行时这种等待会直接吃掉一次跑批的时间窗，所以默认压到 120 秒；
+    想恢复旧行为设 LLM_TIMEOUT_SEC=300 即可。这只是等待上限，不改变任何判据。
+    """
+    try:
+        return max(10, int(os.getenv("LLM_TIMEOUT_SEC", "120")))
+    except ValueError:
+        return 120
+
 # Objective token accounting for the mandatory cost section of the write-up.
 # Only counts are stored - no prices are assumed (see ops/telemetry.py).
 # Reading this after a call is optional; nothing in the JSON contract changes.
@@ -102,7 +115,7 @@ def _make_request(payload: dict) -> str:
     }
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            response = requests.post(responses_url, headers=headers, json=payload, timeout=300)
+            response = requests.post(responses_url, headers=headers, json=payload, timeout=_llm_timeout())
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
                 raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
@@ -139,7 +152,7 @@ def _make_deepseek_request(payload: dict) -> str:
     }
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            response = requests.post(_DEEPSEEK_URL, headers=headers, json=payload, timeout=300)
+            response = requests.post(_DEEPSEEK_URL, headers=headers, json=payload, timeout=_llm_timeout())
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
                 raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
@@ -171,7 +184,7 @@ def _make_qwen_request(payload: dict) -> str:
     }
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            response = requests.post(_QWEN_URL, headers=headers, json=payload, timeout=300)
+            response = requests.post(_QWEN_URL, headers=headers, json=payload, timeout=_llm_timeout())
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
                 raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
@@ -388,7 +401,7 @@ def _make_openweight_request(payload: dict) -> str:
     abort_left = _json_abort_retries()
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            response = requests.post(_OPENWEIGHT_URL, headers=headers, json=payload, timeout=300)
+            response = requests.post(_OPENWEIGHT_URL, headers=headers, json=payload, timeout=_llm_timeout())
         except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == _MAX_RETRIES:
                 raise Exception(f"Network error after {_MAX_RETRIES} retries: {e}") from e  # noqa: TRY002 - 网络重试耗尽，沿用通用异常契约
