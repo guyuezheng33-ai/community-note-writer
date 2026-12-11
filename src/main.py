@@ -47,7 +47,15 @@ from note_writer import domain_prior as dprior
 from note_writer import provider as llm_provider
 from note_writer.gate import gate
 from note_writer.write_note import research_post_and_write_note
-from ops import eligibility, guard, post_age, quota, submit_guard, telemetry
+from ops import (
+    eligibility,
+    guard,
+    post_age,
+    post_filters,
+    quota,
+    submit_guard,
+    telemetry,
+)
 
 # load_dotenv() without an argument relies on a caller frame; give it an
 # absolute path so config also works when main() is imported by a test.
@@ -58,6 +66,14 @@ dotenv.load_dotenv(os.path.join(_PROJECT_ROOT, ".env"))
 def _env_int(name: str, default: int) -> int:
     raw = os.getenv(name, "").strip()
     return int(raw) if raw else default
+
+
+# 2026-12-12：X 的 posts_eligible_for_notes 端点对 max_results 的硬上限是 100。
+# 12-11 把 EXPECTED_POST_HIT_RATE 设成 0.15 后 coverage_k 算出 134，直接当
+# max_results 传给 API，服务端返回 400 invalid params，整批 fetch 失败并 sys.exit——
+# 也就是说新参数会把每一天的定时跑全部打崩。这里统一夹到 100：K 仍然按
+# 命中率放大（决定处理多少帖），但单次能从 feed 取到的上限就是 100。
+FEED_API_MAX = 100
 
 
 def feed_target(cap: int | None = None, expected_yield: float | None = None) -> int:
@@ -73,7 +89,7 @@ def feed_target(cap: int | None = None, expected_yield: float | None = None) -> 
     target = math.ceil(limit / y)
     # ④ 上限保护：feed 拉太多只会拉回同一批已 seen/attempted 帖，徒增 API
     # 开销。官方 feed 单次实际可见量有上限，这里给一个保守产品上限。
-    ceiling = _env_int("MAX_FEED_POSTS", 200)
+    ceiling = min(_env_int("MAX_FEED_POSTS", FEED_API_MAX), FEED_API_MAX)
     return min(target, ceiling)
 
 
@@ -98,7 +114,7 @@ def coverage_k(remaining: int, hit_rate: float | None = None, available: int | N
             r = 1.0
     r = min(max(r, 0.05), 1.0)
     k = remaining if r >= 1.0 else math.ceil(remaining / r)
-    k = min(k, _env_int("MAX_FEED_POSTS", 200))
+    k = min(k, _env_int("MAX_FEED_POSTS", FEED_API_MAX), FEED_API_MAX)
     if available is not None:
         k = min(k, available)
     return max(k, 0)
@@ -203,8 +219,37 @@ def selection_score(p: PostWithContext) -> float:
     return float(len(p.note_request_suggestions or []))
 
 
+def _recency_ts(p: PostWithContext) -> float:
+    """发帖时间戳（秒）；缺失时退回 0，只影响同分排序，不影响入选。"""
+    ts = getattr(p.post, "created_at", None)
+    try:
+        return float(ts.timestamp()) if ts is not None else 0.0
+    except (AttributeError, ValueError, OSError):
+        return 0.0
+
+
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    return sorted(posts, key=selection_score, reverse=True)
+    """主序仍是 note-request 数；同分时新帖优先。
+
+    2026-12-12（官方 tips）：note 的评分窗口主要发生在发帖后 24h 内，越早发布
+    能吃到越多曝光与评分，因此同分时把更新的帖排前面。
+    """
+    return sorted(posts, key=lambda p: (selection_score(p), _recency_ts(p)), reverse=True)
+
+
+def _notes_per_run_cap() -> int:
+    """本轮最多成功提交几条；0 表示不限（默认 0，保持旧行为）。
+
+    2026-12-12：服务端给新 writer 的额度是 10 notes/day，而 6 个窗口 × 每轮 4 条
+    产出约 24 条候选。不设本轮上限会在上午两轮就把额度烧光，把机会用在较旧的帖
+    （官方 tips：评分窗口集中在发帖后 24h 内，越早发布越好）。按 2 条/轮 × 6 轮
+    ≈ 12 条，既接近额度，又让每一轮只挑当下最新鲜的候选。
+    """
+    raw = os.getenv("MAX_NOTES_PER_RUN", "0").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
 
 
 def sync_seen_from_api(state: quota.QuotaState, test_mode: bool = True) -> int:
@@ -623,6 +668,8 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     assumed_yield = float(os.getenv("EXPECTED_YIELD", "0.6") or 0.6)
     need = feed_target(cap, assumed_yield)
     fetch_n = need if num_posts is None else num_posts
+    # 无论 K 或 CLI 传多大，都不得超过 feed 端点的 max_results 上限（否则 400 崩批）。
+    fetch_n = max(1, min(int(fetch_n), FEED_API_MAX))
     print(f"Feed target: {fetch_n} posts (cap={cap}, assumed_yield={assumed_yield:.2f}; "
           "product assumption, not measured)")
     print(f"Getting up to {fetch_n} eligible posts (test_mode={test_mode})")
@@ -660,6 +707,28 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         print(f"Post-age guard: dropped {dropped_age} posts older than {age_limit}h")
         _log(ctx, "run", "-", decision="age_filter",
              dropped=dropped_age, max_age_hours=age_limit)
+    # 2026-12-12 计分期：语言 / note request / 曝光三道硬过滤（只减处理量，
+    # 不改排序与 gate 判据）。依据见 ops/post_filters.py 顶部注释。
+    posts, fstats, pre_request = post_filters.apply_all(posts)
+    if any(fstats.values()):
+        print("Post filters: " + ", ".join(f"{k} dropped {v}" for k, v in fstats.items() if v)
+              + f" -> {len(posts)} left")
+        _log(ctx, "run", "-", decision="post_filters", **fstats, left=len(posts))
+    if not posts and pre_request:
+        # 兜底：这一轮确实一条「有人请求」的帖都没有。与其空转，不如放开
+        # note-request 过滤，用剩下的新鲜英文高曝光帖填时间预算（配额只被
+        # 通过 gate 的提交消耗，处理 0-request 帖不会吃掉配额）。
+        posts = pre_request
+        print(f"Note-request filter fallback: restored {len(posts)} posts")
+    if not posts:
+        print("No posts left after age/language/note-request/reach filters; nothing to do.")
+        _log(ctx, "run", "-", decision="filters_empty", posts_fetched=before, **fstats)
+        print("\n=== RUN SUMMARY ===")
+        print(f"  feed: fetched {before}, 0 after filters (see RUNBOOK 4.4)")
+        if not dry_run:
+            quota.save(state, _state_path())
+        _print_guard(state, test_mode)
+        return
     # Coverage-first Top-K：主指标是 CRH 总数，配额内把最有希望的帖子写满，
     # 而不是 fetch 多少写多少。剩余名额 = 当日上限 - 已提交（UTC 日界）。
     # today_cap = min(DAILY_NOTE_CAP, 服务端拒绝后收紧的当日上限)。
@@ -682,7 +751,18 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     deadline = (time.monotonic() + budget_min * 60) if budget_min > 0 else None
     outcomes = []
     step = max(1, concurrency)
+    per_run_cap = _notes_per_run_cap()
     for i in range(0, len(posts), step):
+        # 本轮提交数封顶（见 _notes_per_run_cap）：dry-run 不计，只统计真实提交。
+        if per_run_cap:
+            submitted_this_run = sum(1 for o in outcomes if o[0] == "submitted")
+            if submitted_this_run >= per_run_cap:
+                left = len(posts) - i
+                print(f"Per-run note cap {per_run_cap} reached; stopping with {left} posts "
+                      "unprocessed (keeps remaining daily quota for later windows).")
+                _log(ctx, "run", "-", decision="run_note_cap", skipped=left,
+                     per_run_cap=per_run_cap)
+                break
         if deadline is not None and time.monotonic() > deadline:
             left = len(posts) - i
             print(f"Run budget {budget_min:.0f} min reached; stopping with {left} posts "

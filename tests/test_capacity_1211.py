@@ -25,14 +25,17 @@ class CoverageKTest(unittest.TestCase):
             self.assertEqual(main_mod.coverage_k(1, available=100), 1)
 
     def test_hit_rate_expands_candidates(self):
+        # 2026-12-12：K 仍按命中率放大，但不得超过 feed 端点 max_results 上限 100
+        # （12-11 直接把 134 传给 API 导致 400 崩批）。
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.15"}):
-            self.assertEqual(main_mod.coverage_k(20, available=1000), 134)
+            self.assertEqual(main_mod.coverage_k(20, available=1000), 100)
             self.assertEqual(main_mod.coverage_k(10, available=1000), 67)
 
     def test_bounded_by_available_and_ceiling(self):
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.1",
                                           "MAX_FEED_POSTS": "120"}):
-            self.assertEqual(main_mod.coverage_k(20, available=1000), 120)
+            # MAX_FEED_POSTS 也不能超过端点硬上限 100
+            self.assertEqual(main_mod.coverage_k(20, available=1000), 100)
             self.assertEqual(main_mod.coverage_k(20, available=40), 40)
 
     def test_no_quota_no_work(self):
@@ -40,11 +43,19 @@ class CoverageKTest(unittest.TestCase):
             self.assertEqual(main_mod.coverage_k(0, available=999), 0)
 
     def test_hit_rate_floor_prevents_runaway(self):
-        """>1 或极小值都要夹紧：0.01 不会放大成 2000 帖。"""
+        """>1 或极小值都要夹紧，且最终仍受端点上限 100 约束。"""
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.01"}):
-            self.assertEqual(main_mod.coverage_k(20, available=5000), 200)
+            self.assertEqual(main_mod.coverage_k(20, available=5000), 100)
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "3"}):
             self.assertEqual(main_mod.coverage_k(20, available=5000), 20)
+
+    def test_feed_target_clamped_to_api_max(self):
+        """feed_target 同样不得越过 100，否则 fetch 直接 400 崩批。"""
+        with mock.patch.dict(os.environ, {"EXPECTED_YIELD": "0.15",
+                                          "MAX_FEED_POSTS": "500"}):
+            self.assertEqual(main_mod.feed_target(20, 0.15), 100)
+        with mock.patch.dict(os.environ, {"EXPECTED_YIELD": "0.5"}):
+            self.assertEqual(main_mod.feed_target(20, 0.5), 40)
 
 
 class LlmTimeoutTest(unittest.TestCase):

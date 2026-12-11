@@ -1,5 +1,5 @@
-﻿# NoteRefiner daily scored run - Windows scheduled task, three daily windows: 12:35 / 17:05 / 21:05 local.
-# 目标：UTC 日界（北京 08:00）之后尽快跑完当天配额；失败要留痕，不静默。
+﻿# NoteRefiner daily scored run - Windows scheduled task, six daily windows: 08:05 / 11:05 / 14:05 / 17:05 / 20:05 / 23:05 local.
+# 目标：UTC 日界（新加坡 08:00）之后尽快跑完当天配额；失败要留痕，不静默。
 $ErrorActionPreference = 'Stop'
 $repo = 'D:\桌面\Writing Agents for Community Notes\note-writer'
 Set-Location -LiteralPath $repo
@@ -34,9 +34,9 @@ if ($preText -match 'FAIL=[1-9]') {
     exit 3
 }
 
-# 3) 主程序
+# 3) 主程序（2026-12-12 起 3 并发：单帖 6-8 分钟，串行跑不满窗口）
 $log = Join-Path $dailyDir "run_$stamp.txt"
-& $py 'src\main.py' --report 2>&1 | Tee-Object -FilePath $log
+& $py 'src\main.py' --report --concurrency 3 2>&1 | Tee-Object -FilePath $log
 $code = $LASTEXITCODE
 "exit=$code" | Out-File -Append -Encoding utf8 $log
 if ($code -ne 0) { Write-Alert "RUN EXIT=$code. See $log" }

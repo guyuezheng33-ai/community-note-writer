@@ -523,7 +523,7 @@ def research_urls(
             run_xurl = _real
         except ImportError:
             run_xurl = None
-    if run_xurl is not None:
+    if run_xurl is not None and os.getenv("X_SEARCH_FALLBACK", "false").strip().lower() in ("1", "true", "yes"):
         for q in queries:
             path = (
                 "/2/tweets/search/recent"

@@ -50,6 +50,10 @@ class Post(BaseModel):
     # public_metrics; never read by selection_score, gate or any threshold.
     # Defaults to None so older feeds/datasets parse unchanged.
     engagement: dict[str, int] | None = None
+    # BCP-47 language tag from the feed (`lang`). None when the field was not
+    # requested. Used only to avoid writing English notes on non-English posts,
+    # which X raters treat as not helpful.
+    lang: str | None = None
 
 
 class PostWithContext(BaseModel):

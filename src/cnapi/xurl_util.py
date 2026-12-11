@@ -32,6 +32,21 @@ def resolve_xurl() -> str:
     return found or "xurl"
 
 
+def _xurl_timeout() -> float:
+    """单次 xurl 子进程硬超时（秒）。
+
+    2026-12-12：真实 dry-run 里整批卡死 25 分钟无任何事件——subprocess.run 原来
+    没有 timeout，xurl 一旦网络停顿就永久阻塞，挂机跑批会被一条命令吃掉整个
+    时间预算。这里给默认 45s 的硬上限；超时按一次失败处理，交给上层的重试/退避
+    或 research 的异常隔离，绝不静默成功。
+    """
+    raw = os.getenv("XURL_TIMEOUT_SEC", "45").strip()
+    try:
+        return max(5.0, float(raw))
+    except ValueError:
+        return 45.0
+
+
 def run_xurl(
     cmd: list[str],
     verbose_if_failed: bool = False,
@@ -55,8 +70,22 @@ def run_xurl(
     last_exc: subprocess.CalledProcessError | None = None
     for attempt in range(attempts):
         try:
-            completed = subprocess.run(resolved, check=True, text=True, capture_output=True)
+            completed = subprocess.run(resolved, check=True, text=True, capture_output=True,
+                                       timeout=_xurl_timeout())
             return json.loads(completed.stdout)
+        except subprocess.TimeoutExpired as exc:
+            # 转成 CalledProcessError：上层既有的重试/退避与"失败即报错"语义保持不变。
+            last_exc = subprocess.CalledProcessError(
+                returncode=-9, cmd=resolved,
+                output=(exc.stdout or b"").decode("utf-8", "ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                stderr=f"xurl 子进程超时（>{_xurl_timeout():.0f}s），按失败处理",
+            )
+            if verbose_if_failed:
+                print(last_exc.stderr, flush=True)
+            if attempt + 1 < attempts:
+                time.sleep(backoff * (2 ** attempt))
+                continue
+            raise last_exc from exc
         except subprocess.CalledProcessError as exc:
             last_exc = exc
             if verbose_if_failed:
