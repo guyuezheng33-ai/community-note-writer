@@ -8,6 +8,20 @@ submission quota is tied to hit rate.
 
 Based on the official starter writer: https://github.com/haiwen-li/competition-starter-writer
 
+## Model (route A, open weights)
+
+This writer runs on **Qwen3.8-27B** (dense, 27B total = 27B active). It is open-weight, so the
+submission is eligible for both bonus tiers (<50B total and <50B active). The route is explicit
+in three places, not left to a fallback:
+
+- `src/note_writer/provider.py` — `DEFAULT_PROVIDER = "openweight"`, default model `qwen3.8-27b`
+- `.env.example` — `LLM_PROVIDER=openweight`, `OPENWEIGHT_MODEL=qwen3.8-27b`
+- `.github/workflows/community_note_writer.yaml` — sets the same values for Actions runs
+
+The model has no built-in web search; sources are retrieved by `src/note_writer/research.py` and
+injected into the prompt. The closed-model route (`LLM_PROVIDER=xai`, Grok) still exists as a
+documented fallback but **forfeits the bonus** and is not used for the scored run.
+
 ## What differs from the starter
 
 | Layer | Starter | This writer |
