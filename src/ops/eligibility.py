@@ -19,6 +19,7 @@ cap 自检：DAILY_NOTE_CAP × 7 < 100 时永远凑不满周线（admission 期 
 """
 from datetime import UTC, date, datetime, timedelta
 
+from ops import quota_ramp
 from ops.quota import QuotaState, effective_cap, today_cap
 
 SCORING_START = date(2026, 12, 12)
@@ -155,8 +156,10 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
         if server_bound:
             parts.append(
                 f"server cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
-                "X API 403 daily limit is the binding constraint; raising DAILY_NOTE_CAP "
-                "cannot help — ask organizer/X for the scoring-round write quota")
+                "X API 403 daily limit is the quota FORMULA floor "
+                "max(5, min(base, 5x30d-avg)) — not a setting to request, and raising "
+                "DAILY_NOTE_CAP cannot help; only real daily submissions raise it")
+            parts.append(quota_ramp.ramp_note(state, today))
         else:
             parts.append(f"cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
                          "raise DAILY_NOTE_CAP after admission or weekly line is unreachable")

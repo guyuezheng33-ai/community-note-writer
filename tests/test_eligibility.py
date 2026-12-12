@@ -136,6 +136,9 @@ class Alerts(unittest.TestCase):
         line = el.format_line(st, datetime(2026, 12, 12, tzinfo=UTC), cap=10)
         self.assertIn("server cap 5/day x7=35 < 100/week", line)
         self.assertIn("X API 403", line)
+        # 5/天 是公式下限，不是可以找 organizer 提额的设置项（2026-12-12 实测）
+        self.assertIn("FORMULA floor", line)
+        self.assertIn("cap ramp:", line)
         # 不应再给出"上调本地 DAILY_NOTE_CAP"这种无效建议
         self.assertNotIn("raise DAILY_NOTE_CAP after admission", line)
 

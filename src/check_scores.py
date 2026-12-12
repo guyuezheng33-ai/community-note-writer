@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 import dotenv
 
 from cnapi.xurl_util import run_xurl
+from ops import quota_ramp
 
 
 def get_all_test_notes_written(test_mode: bool = True) -> list[dict]:
@@ -43,6 +44,32 @@ def get_all_test_notes_written(test_mode: bool = True) -> list[dict]:
 
 def _evaluation_outcomes(note: dict) -> list[dict]:
     return (note.get("test_result") or {}).get("evaluation_outcome") or []
+
+
+def summarize(notes: list[dict]) -> str:
+    """一行可执行汇总：CRH / CRNH / 待评 + 命中率 + 官方 base 档位与 cap 关系。
+
+    命中率口径与赛方一致：HR = (CRH - CRNH) / 总提交数。base 只做近似（最近 5/10 条
+    CRNH 熔断门无法从 status 精确判定），用于判断「上限是被 DN 压住还是被 HR 压住」。
+    """
+    counts = Counter((n.get("status") or "unknown") for n in notes)
+    total = len(notes)
+    crh = counts.get("currently_rated_helpful", 0)
+    crnh = counts.get("currently_rated_not_helpful", 0)
+    pending = counts.get("needs_more_ratings", 0)
+    other = total - crh - crnh - pending
+    hr = (crh - crnh) / total if total else 0.0
+    base = quota_ramp.base_for(hr, total)
+    parts = [
+        f"{total} notes | CRH {crh} · CRNH {crnh} · pending {pending}"
+        + (f" · other {other}" if other else ""),
+        f"hit rate {hr:+.1%} = (CRH-CRNH)/total",
+        f"implied base {base}/day ({'T<20 tier' if total < 20 else 'HR tier'})",
+    ]
+    if base < quota_ramp.WEEKLY_TARGET_PER_DAY:
+        parts.append(f"WARNING base {base} < {quota_ramp.WEEKLY_TARGET_PER_DAY}/day: "
+                     "100/week is out of reach until hit rate improves")
+    return "  ".join(parts)
 
 
 def print_report(notes: list[dict], live: bool = False) -> None:
@@ -78,6 +105,8 @@ if __name__ == "__main__":
                         help="Query live (scoring-period) notes: test_mode=false. Default: test-mode notes.")
     parser.add_argument("--out", default=None,
                         help="With --json: write to this file as UTF-8 instead of stdout")
+    parser.add_argument("--summary", action="store_true",
+                        help="Print one-line scoreboard (CRH/CRNH/HR/implied base) instead of per-note blocks")
     args = parser.parse_args()
     from cnapi.xurl_util import resolve_xurl
     xurl_bin = resolve_xurl()
@@ -98,5 +127,7 @@ if __name__ == "__main__":
         print(f"wrote {len(notes)} notes to {args.out}")
     elif args.json:
         print(json.dumps(notes, indent=2))
+    elif args.summary:
+        print(summarize(notes))
     else:
         print_report(notes, live=args.live)
