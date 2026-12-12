@@ -104,10 +104,12 @@ class ApplyAllTest(unittest.TestCase):
         self.assertEqual(stats["no_request"], 1)
 
     def test_normal_path(self):
-        posts = [_post("1", n_sugg=1), _post("2", n_sugg=0)]
+        # 12-12 起门槛是 2：request=1 与 request=0 的 CRH 先验几乎相同（9.7% vs 10.1%），
+        # 只有 >=2 才抬到 19.7%。
+        posts = [_post("1", n_sugg=2), _post("2", n_sugg=1), _post("3", n_sugg=0)]
         kept, stats, _ = post_filters.apply_all(posts)
         self.assertEqual([p.post.post_id for p in kept], ["1"])
-        self.assertEqual(stats["no_request"], 1)
+        self.assertEqual(stats["no_request"], 2)
 
 
 if __name__ == "__main__":

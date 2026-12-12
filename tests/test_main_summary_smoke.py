@@ -33,7 +33,7 @@ class TestMainSummary(unittest.TestCase):
                    "SUBMIT_COOLDOWN_SECONDS": "0", "MAX_POST_AGE_HOURS": "0", "EXPECTED_YIELD": "0.5"}
             with mock.patch.dict(os.environ, env), \
                  mock.patch.object(main_mod, "get_posts_eligible_for_notes",
-                                   return_value=[_post("p1", 3), _post("p2", 1)]), \
+                                   return_value=[_post("p1", 3), _post("p2", 2)]), \
                  mock.patch.object(main_mod, "_draft_candidates", return_value=([note], None)), \
                  mock.patch.object(main_mod, "_best_gated_candidate",
                                    return_value=(note, gate_mod.GateResult(True, "passed", claim_opinion_score=0.2))), \
