@@ -40,6 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import dotenv
 
+from cnapi import author_context
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
@@ -48,6 +49,7 @@ from note_writer import provider as llm_provider
 from note_writer.gate import gate
 from note_writer.write_note import research_post_and_write_note
 from ops import (
+    author_signal,
     eligibility,
     guard,
     post_age,
@@ -813,6 +815,26 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         print(f"Coverage Top-K: {len(posts)} ranked posts -> top {k_target} "
               f"(remaining quota {remaining}, hit-rate {min(max(float(os.getenv('EXPECTED_POST_HIT_RATE', '1.0') or 1.0), 0.05), 1.0):.2f})")
         posts = posts[:k_target]
+    # 2026-12-12 §6.1「作者画像」：对入围候选批量取一次作者资料（一次 /2/users 调用，
+    # ≤AUTHOR_PROFILE_MAX 个），产出 tier/flags 观察信号。只读 + fail-open，不改
+    # selection_score / gate / 任何阈值；tier 只进 events.jsonl，供后续与 live note
+    # 结果离线关联（RUNBOOK §6.2 阶段 B/C，有正收益才升级为过滤）。
+    if author_context.enabled() and posts and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            watch = posts[:author_context.max_profiles_from_env()]
+            ids = [p.post.author_id for p in watch if p.post.author_id]
+            users = author_context.fetch_users(ids)
+            profiles = []
+            for p in watch:
+                prof = author_signal.profile(users.get(str(p.post.author_id)))
+                profiles.append(prof)
+                _log(ctx, "author_profile", p.post.post_id,
+                     author_id=prof.get("author_id"), tier=prof.get("tier"),
+                     risk=prof.get("risk"), flags=",".join(prof.get("flags") or []),
+                     age_days=prof.get("age_days"), followers=prof.get("followers"))
+            print("  " + author_signal.format_line(author_signal.summarize(profiles)))
+        except Exception as exc:  # noqa: BLE001 - 画像属附加观察，异常不得中断跑批
+            print(f"  [warn] author profile skipped ({type(exc).__name__})")
     # 时间预算：无人值守跑批要在计划任务的 2 小时超时前自己收尾，不能跑到一半
     # 被强杀（强杀会留下未写完的 run 记录）。RUN_BUDGET_MINUTES=0 表示不限。
     budget_min = float(os.getenv("RUN_BUDGET_MINUTES", "0") or 0)
