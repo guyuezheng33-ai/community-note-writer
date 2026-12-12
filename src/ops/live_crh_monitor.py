@@ -43,9 +43,14 @@ def fetch_live_notes() -> list[dict]:
     notes: list[dict] = []
     token = None
     while True:
+        # note.fields accepts only id,info,status,test_result,scoring_status;
+        # created_at is not a valid note field (see ops/admission.py). The API
+        # is newest-first and carries no note timestamp, so week bucketing is
+        # best-effort via _note_date's no_timestamp fallback. CRH/CRNH/pending
+        # counting uses `status` only and is unaffected.
         path = (
             "/2/notes/search/notes_written?test_mode=false&max_results=100"
-            "&note.fields=id,info,status,created_at,test_result"
+            "&note.fields=id,info,status,test_result,scoring_status"
         )
         if token:
             path += f"&pagination_token={token}"
