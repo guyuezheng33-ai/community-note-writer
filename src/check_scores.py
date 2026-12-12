@@ -45,8 +45,9 @@ def _evaluation_outcomes(note: dict) -> list[dict]:
     return (note.get("test_result") or {}).get("evaluation_outcome") or []
 
 
-def print_report(notes: list[dict]) -> None:
-    print(f"{len(notes)} test-mode notes written\n")
+def print_report(notes: list[dict], live: bool = False) -> None:
+    scope = "live (scoring-period)" if live else "test-mode"
+    print(f"{len(notes)} {scope} notes written\n")
     buckets: dict[str, Counter] = defaultdict(Counter)
     for note in notes:
         info = note.get("info") or {}
@@ -98,4 +99,4 @@ if __name__ == "__main__":
     elif args.json:
         print(json.dumps(notes, indent=2))
     else:
-        print_report(notes)
+        print_report(notes, live=args.live)
