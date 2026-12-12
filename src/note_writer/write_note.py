@@ -388,3 +388,33 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
         context_description=desc, source_authority=src_authority,
         weak_sources_only=weak_only,
     )
+
+
+def rewrite_for_claim(context_description: str, prev_note_text: str,
+                      score: float, target: float) -> str | None:
+    """best-of-N 之后：evaluate 分低于软目标时定向重写一次，返回新 note_text 或 None。
+
+    只作用 openweight（spec.self_check_rewrites）；CLAIM_REWRITE=false 可关闭。
+    复用 research_post_and_write_note 已注入来源的 context_description 重建 prompt，
+    不重新检索。重写结果仍须过 hallucinated_urls 白名单校验，否则返回 None 保留原文。
+    调用方（main）会再次 gate，只有分更高且仍通过才采用。
+    """
+    spec = llm_provider.current()
+    if not spec.self_check_rewrites:
+        return None
+    if os.getenv("CLAIM_REWRITE", "true").strip().lower() in ("false", "0", "no"):
+        return None
+    try:
+        from note_writer.llm_util import openweight_rewrite_low_claim
+        from note_writer.text_features import hallucinated_urls
+        prompt = _get_prompt_for_note_writing(context_description, "")
+        rewritten = openweight_rewrite_low_claim(
+            prompt, NOTE_RESPONSE_SCHEMA, prev_note_text, score, target)
+        rdecision = rewritten.get("decision")
+        rtext = rewritten.get("note_text")
+        if rdecision == "WRITE NOTE" and isinstance(rtext, str) and rtext.strip() \
+                and not hallucinated_urls(rtext, context_description):
+            return rtext
+    except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
+        pass
+    return None
