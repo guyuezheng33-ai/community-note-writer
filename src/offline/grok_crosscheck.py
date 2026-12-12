@@ -125,9 +125,9 @@ def load_env() -> None:
     """读仓库根 .env（XAI_API_KEY 等）；缺 python-dotenv 时静默跳过，靠外部环境变量。"""
     try:
         from dotenv import load_dotenv
-        load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
-    except Exception:  # noqa: BLE001 - 可选依赖
-        pass
+    except ImportError:
+        return  # dotenv 是可选依赖，缺了就靠外部环境变量
+    load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 
 def load_notes_json(path: str) -> list[dict]:
