@@ -31,13 +31,29 @@ PATTERNS = [
     # Lookbehind boundary: avoid matching the "sk-" inside "flask-"/"risk-".
     ("openai_style_sk", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9][A-Za-z0-9_\-]{15,}")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    # Generic assigned secret: key = "value" / key: "value"
-    ("assigned", re.compile(
-        r"(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|"
-        r"auth[_-]?token|bearer|password|passwd|client[_-]?secret|"
-        r"x-api-key|app[_-]?secret)\s*[:=]\s*[\"']([A-Za-z0-9_\-\.]{12,})[\"']"
+    # Quoted assignment: key = "value" / key: 'value' (a quoted literal).
+    ("assigned_quoted", re.compile(
+        r"(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?key|"
+        r"access[_-]?token|auth[_-]?token|bearer|password|passwd|"
+        r"client[_-]?secret|x-api-key|app[_-]?secret)\s*[:=]\s*"
+        r"[\"']([A-Za-z0-9_\-\.]{12,})[\"']"
+    )),
+    # Unquoted .env/.bak style: UPPERCASE_ENV_NAME=value at line start. Anchored
+    # to line start + uppercase key so minified-JS camelCase identifiers don't match.
+    ("assigned_env", re.compile(
+        r"(?m)^\s*([A-Z0-9_]*?(?:API[_-]?KEY|API[_-]?SECRET|SECRET[_-]?KEY|"
+        r"ACCESS[_-]?KEY|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|CLIENT[_-]?SECRET|"
+        r"APP[_-]?SECRET|PASSWORD|PASSWD|BEARER)[A-Z0-9_]*?)\s*=\s*"
+        r"([A-Za-z0-9_\-\.]{16,})"
     )),
 ]
+
+# Key names that count as a credential assignment (for the env-style gate).
+_ASSIGNED_KEY_RE = re.compile(
+    r"(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?key|"
+    r"access[_-]?token|auth[_-]?token|bearer|password|passwd|"
+    r"client[_-]?secret|x-api-key|app[_-]?secret)"
+)
 
 # Values that are clearly placeholders / test dummies, not real leaks.
 PLACEHOLDER = re.compile(
@@ -55,7 +71,9 @@ def is_synthetic(val: str) -> bool:
     """
     if PLACEHOLDER.search(val):
         return True
-    body = val[3:] if val.startswith("sk-") else val
+    if has_sequential_run(val):
+        return True
+    body = val.removeprefix("sk-")
     segs = [s for s in body.split("-") if s]
     if len(segs) >= 4:
         alpha = sum(1 for s in segs if re.fullmatch(r"[A-Za-z]+", s))
@@ -64,10 +82,49 @@ def is_synthetic(val: str) -> bool:
     return False
 
 
+def is_env_var_name(val: str) -> bool:
+    """A value that is just an env/config NAME (e.g. "OPENAI_API_KEY" or
+    "openai_api_key") is a reference, not a credential. Real keys carry digits
+    or mixed-case randomness and usually a provider prefix."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{8,}", val):
+        return False
+    if re.search(r"\d", val) or "_" not in val:
+        return False
+    return bool(re.search(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD)$", val, re.IGNORECASE))
+
+
+def looks_like_real_value(val: str) -> bool:
+    """Gate for unquoted env-style assignments: reject pure-identifier placeholders.
+
+    A real provider key usually has a digit, a known prefix, or is a long
+    mixed-case token; a JS identifier / env-var name is pure letters+underscore.
+    """
+    if re.search(r"\d", val):
+        return True
+    if re.match(r"(?i)^(sk-|ghp_|github_pat_|AKIA|AIza|xox[baprs]-)", val):
+        return True
+    return bool(
+        len(val) >= 32
+        and re.search(r"[a-z]", val)
+        and re.search(r"[A-Z]", val)
+    )
+
+
+def has_sequential_run(val: str, run: int = 8) -> bool:
+    """True for long sequential alphabet/number dummy tokens (sk-abcdefghijklmnop)."""
+    low = val.lower()
+    for seq in ("abcdefghijklmnopqrstuvwxyz", "0123456789"):
+        for i in range(len(seq) - run + 1):
+            if seq[i:i + run] in low:
+                return True
+    return False
+
+
 def run_git(repo: str, *args: str) -> str:
     out = subprocess.run(
         ["git", "-C", repo, *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, capture_output=True, text=True, encoding="utf-8",
+        errors="replace",
     )
     return out.stdout
 
@@ -106,13 +163,18 @@ def scan(repo: str, env_path: str | None) -> None:
         return
 
     head_files = set(run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
-    head_blob = run_git(repo, "grep", "-I", "-n", "-E",
-                        "sk-[A-Za-z0-9]|ghp_|AKIA|AIza|PRIVATE KEY|api_key|secret|token|password",
+    head_blob = run_git(repo, "grep", "-I", "-i", "-n", "-E",
+                        "sk-[A-Za-z0-9]|ghp_|AKIA|AIza|PRIVATE KEY|api_key|api_secret|"
+                        "secret_key|access_key|access_token|auth_token|bearer|password|"
+                        "passwd|client_secret|app_secret",
                         "HEAD")
     head_hits: set[str] = set()
     for line in head_blob.splitlines():
+        # Strip the "HEAD:<path>:<lineno>:" prefix so line-anchored patterns match.
+        parts = line.split(":", 3)
+        text = parts[3] if len(parts) == 4 else line
         for _, rx in PATTERNS:
-            for m in rx.finditer(line):
+            for m in rx.finditer(text):
                 val = m.group(2) if m.lastindex and m.lastindex >= 2 else m.group(0)
                 head_hits.add(val)
 
@@ -128,8 +190,10 @@ def scan(repo: str, env_path: str | None) -> None:
     for idx, c in enumerate(commits):
         short = c[:8]
         # git grep at this commit across tracked files
-        grep_out = run_git(repo, "grep", "-I", "-n", "-E",
-                           "sk-[A-Za-z0-9]|ghp_|github_pat_|AKIA[0-9A-Z]|AIza|xox[baprs]-|PRIVATE KEY|api_key|api_secret|secret_key|access_token|bearer|password|client_secret",
+        grep_out = run_git(repo, "grep", "-I", "-i", "-n", "-E",
+                           "sk-[A-Za-z0-9]|ghp_|github_pat_|AKIA[0-9A-Z]|AIza|xox[baprs]-|"
+                           "PRIVATE KEY|api_key|api_secret|secret_key|access_key|access_token|"
+                           "auth_token|bearer|password|passwd|client_secret|app_secret",
                            c)
         for line in grep_out.splitlines():
             # line format: <commit>:<file>:<lineno>:<text>
@@ -140,7 +204,10 @@ def scan(repo: str, env_path: str | None) -> None:
             for kind, rx in PATTERNS:
                 for m in rx.finditer(text):
                     val = m.group(2) if m.lastindex and m.lastindex >= 2 else m.group(0)
-                    if is_synthetic(val):
+                    if is_synthetic(val) or is_env_var_name(val):
+                        synthetic.add(val)
+                        continue
+                    if kind == "assigned_env" and not looks_like_real_value(val):
                         synthetic.add(val)
                         continue
                     rec = findings[val]

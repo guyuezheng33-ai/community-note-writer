@@ -15,8 +15,9 @@ import sys
 
 
 def git(repo: str, *args: str) -> str:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True,
-                        text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(["git", "-C", repo, *args], check=False,
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
     return r.stdout
 
 
