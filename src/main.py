@@ -620,7 +620,11 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
     # event for later CRH correlation. Never read back into selection/gate.
     _log(ctx, "submit", post_id, decision="submitted", note_id=note_id,
          claim_score=g.claim_opinion_score, test_mode=test_mode,
-         engagement=getattr(post.post, "engagement", None))
+         engagement=getattr(post.post, "engagement", None),
+         # 供离线复盘（src/offline/grok_crosscheck.py）配对"帖文→note"，
+         # 截断 500 字；只写日志，不参与任何判据。
+         post_text=(getattr(post.post, "text", "") or "")[:500],
+         note_text=(getattr(note, "note_text", "") or "")[:500])
     return ("submitted", "")
 
 
