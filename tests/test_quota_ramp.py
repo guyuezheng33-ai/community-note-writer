@@ -20,6 +20,7 @@ def test_floor_reproduces_the_observed_5_per_day():
 
     本地近 30 天有 51 条（含准入期 test-mode），若全计入应给 8/天；实测是 5，
     所以只有「test-mode 不计配额」能解释 —— 本模块按此只数 live note。
+    12-11 UTC 那天是真实 live 提交（5 条），必须计入。
     """
     days = {
         "2026-12-11": [f"t{i}" for i in range(5)],
@@ -27,8 +28,22 @@ def test_floor_reproduces_the_observed_5_per_day():
         "2026-12-03": [f"a{i}" for i in range(10)],  # 准入期 test-mode，不计
     }
     s = _state(days)
-    assert quota_ramp.counted_in_window(s, TODAY) == 5
-    assert quota_ramp.cap_for(5 / 30, base=10) == 5
+    assert quota_ramp.counted_in_window(s, TODAY) == 10
+    # 10 条 -> DN=10/30 -> 5*DN=1.67 -> 仍触下限 5（与服务端一致）
+    assert quota_ramp.cap_for(10 / 30, base=10) == 5
+
+
+def test_live_notes_from_utc_1211_are_not_dropped():
+    """回归：新加坡凌晨提交的 4 条落在 UTC 12-11，曾因 LIVE_START=12-12 被漏算。"""
+    days = {"2026-12-11": ["a", "b", "c", "d", "e"], "2026-12-12": ["f"]}
+    s = _state(days)
+    assert quota_ramp.counted_in_window(s, TODAY) == 6
+    # 多算 5 条不会改变今天的下游结论（都是下限 5），但会把爬坡日期提前
+    assert quota_ramp.first_day_reaching(
+        quota_ramp.project_caps(s, TODAY, days=60), 15
+    ) <= quota_ramp.first_day_reaching(
+        quota_ramp.project_caps(_state({"2026-12-12": ["f"]}), TODAY, days=60), 15
+    )
 
 
 def test_cap_for_respects_floor_hard_cap_and_base():
