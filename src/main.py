@@ -745,11 +745,18 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
               + f" -> {len(posts)} left")
         _log(ctx, "run", "-", decision="post_filters", **fstats, left=len(posts))
     if not posts and pre_request:
-        # 兜底：这一轮确实一条「有人请求」的帖都没有。与其空转，不如放开
-        # note-request 过滤，用剩下的新鲜英文高曝光帖填时间预算（配额只被
-        # 通过 gate 的提交消耗，处理 0-request 帖不会吃掉配额）。
-        posts = pre_request
-        print(f"Note-request filter fallback: restored {len(posts)} posts")
+        # 兜底：这一轮确实一条「至少 2 人请求」的帖都没有。按 2 -> 1 -> 0 逐级放宽，
+        # 只要还有人请求就优先用请求帖（配额只被通过 gate 的提交消耗，处理
+        # 0-request 帖不会吃掉配额，但 CRH 先验低一半）。
+        for floor in (1, 0):
+            restored, _ = post_filters.filter_note_requests(pre_request, floor=floor)
+            if restored:
+                posts = restored
+                print(f"Note-request filter fallback: relaxed to >={floor}, restored {len(posts)} posts")
+                break
+        if not posts:
+            posts = pre_request
+            print(f"Note-request filter fallback: restored {len(posts)} posts")
     if not posts:
         print("No posts left after age/language/note-request/reach filters; nothing to do.")
         _log(ctx, "run", "-", decision="filters_empty", posts_fetched=before, **fstats)
