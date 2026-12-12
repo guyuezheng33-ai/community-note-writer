@@ -20,8 +20,10 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from ops import flywheel
+from ops import quota as quota_mod
 
 DEFAULT_OUT = ROOT / "data" / "ops" / "flywheel_latest.json"
+STATE_PATH = ROOT / "data" / "ops" / "state.json"
 
 
 def advise_from_fetched(notes: list[dict], current_cap: int | None = None) -> dict:
@@ -29,9 +31,16 @@ def advise_from_fetched(notes: list[dict], current_cap: int | None = None) -> di
     if current_cap is None:
         raw = os.getenv("DAILY_NOTE_CAP", "").strip()
         current_cap = int(raw) if raw else flywheel.ADMISSION_CAP
+    # 服务端硬顶：最近一次 X 403 收紧的 day_caps（跨日保守提示）。
+    try:
+        qstate = quota_mod.load(str(STATE_PATH)) if STATE_PATH.exists() else quota_mod.QuotaState()
+    except Exception:  # noqa: BLE001 - 状态损坏不阻断只读建议
+        qstate = quota_mod.QuotaState()
+    server_cap, server_day = flywheel.latest_server_cap(qstate)
     # 决策口径：只看 ClaimOpinion，绝不用恒 HIGH 的合规维度抬高 note 质量。
     q, n = flywheel.quality_note_only(notes)
-    advice = flywheel.advise(q, n, current_cap=current_cap)
+    advice = flywheel.advise(q, n, current_cap=current_cap,
+                             server_cap=server_cap, server_cap_day=server_day)
     d = advice.to_dict()
     q_mixed, n_mixed = flywheel.quality_from_notes(notes)
     d["decision_metric"] = "ClaimOpinion only (note helpfulness)"

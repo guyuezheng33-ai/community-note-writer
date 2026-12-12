@@ -129,6 +129,24 @@ class Alerts(unittest.TestCase):
         line = el.format_line(QuotaState(), date(2026, 11, 28), cap=15)
         self.assertNotIn("week_headroom", line)  # 计分期外不显示，避免误导
 
+    def test_format_line_server_cap_is_binding(self):
+        # 2026-12-12 实测：本地 cap=10，但 X 服务端第 6 条 403 收紧到 5。
+        st = QuotaState()
+        st.day_caps["2026-12-12"] = 5
+        line = el.format_line(st, datetime(2026, 12, 12, tzinfo=UTC), cap=10)
+        self.assertIn("server cap 5/day x7=35 < 100/week", line)
+        self.assertIn("X API 403", line)
+        # 不应再给出"上调本地 DAILY_NOTE_CAP"这种无效建议
+        self.assertNotIn("raise DAILY_NOTE_CAP after admission", line)
+
+    def test_format_line_new_day_without_server_cap_uses_local(self):
+        # 新 UTC 日 day_caps 已重置：尚无 403，按本地 cap 10 给常规预警。
+        st = QuotaState()
+        st.day_caps["2026-12-12"] = 5  # 旧的一天，不是今天
+        line = el.format_line(st, datetime(2026, 12, 13, tzinfo=UTC), cap=10)
+        self.assertIn("cap 10/day x7=70 < 100/week", line)
+        self.assertNotIn("server cap", line)
+
 
 if __name__ == "__main__":
     unittest.main()

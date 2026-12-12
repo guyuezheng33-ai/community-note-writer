@@ -19,7 +19,7 @@ cap 自检：DAILY_NOTE_CAP × 7 < 100 时永远凑不满周线（admission 期 
 """
 from datetime import UTC, date, datetime, timedelta
 
-from ops.quota import QuotaState, effective_cap
+from ops.quota import QuotaState, effective_cap, today_cap
 
 SCORING_START = date(2026, 12, 12)
 SCORING_WEEKS = 8
@@ -124,7 +124,11 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
     """main.py 每次 run 打印的一行资格状态。"""
     today = _as_date(now)
     k = week_index(today)
-    limit = effective_cap(cap)
+    # 服务端 403 收紧的当日上限比本地 .env 更硬（2026-12-12 实测 server cap=5）：
+    # cap×7 资格预警必须按"实际能放行多少"算，否则会把 35/周误报成 70/周。
+    configured = effective_cap(cap)
+    limit = today_cap(state, today.isoformat(), cap)
+    server_bound = today.isoformat() in state.day_caps and limit < configured
     parts = []
     if k is None:
         when = "starts 2026-12-12" if today < SCORING_START else "ended 2027-02-05"
@@ -148,8 +152,14 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
     elif streak >= 7:
         parts.append(f"warn zero-submission streak={streak}d")
     if limit * 7 < WEEK_TARGET:
-        parts.append(f"cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
-                     "raise DAILY_NOTE_CAP after admission or weekly line is unreachable")
+        if server_bound:
+            parts.append(
+                f"server cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
+                "X API 403 daily limit is the binding constraint; raising DAILY_NOTE_CAP "
+                "cannot help — ask organizer/X for the scoring-round write quota")
+        else:
+            parts.append(f"cap {limit}/day x7={limit * 7} < {WEEK_TARGET}/week: "
+                         "raise DAILY_NOTE_CAP after admission or weekly line is unreachable")
     # ④ 可执行节奏提示：剩余未达标周需要的日均提交数，让"数学够"变成
     # 可执行的每日目标。只提示，不改 cap、不改官方门槛。
     if k is not None:
