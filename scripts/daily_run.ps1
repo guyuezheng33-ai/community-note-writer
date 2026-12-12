@@ -16,6 +16,13 @@ function Write-Alert([string]$msg) {
     "[$(Get-Date -Format s)] $msg" | Tee-Object -FilePath $p -Append
 }
 
+# 任何未捕获的终止性错误都要留痕并给出可读退出码，不能像 12-12 08:05 那样
+# 只留下 LastTaskResult=1 和一条空日志。
+trap {
+    Write-Alert "UNCAUGHT ERROR: $($_.Exception.Message) (at $($_.InvocationInfo.ScriptLineNumber))"
+    exit 1
+}
+
 # 1) 必须是 live 模式；否则不跑，避免把当天额度浪费在 test-mode
 $envText = Get-Content (Join-Path $repo '.env') -Raw
 $testMode = [regex]::Match($envText, '(?m)^TEST_MODE\s*=\s*(\S+)').Groups[1].Value
@@ -31,7 +38,10 @@ $py = Join-Path $repo '.venv\Scripts\python.exe'
 #      这里只在「没有 main.py 进程在跑」时才删，不会打断真实运行。
 $lock = Join-Path $repo 'data\ops\state.json.lock'
 if (Test-Path -LiteralPath $lock) {
-    $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    # -ErrorAction SilentlyContinue 不能省：机器上没有 python.exe 时 CIM 查询会报
+    # "No matching objects"，配合 $ErrorActionPreference=Stop 会直接把脚本打断
+    # （12-12 08:05 首跑就是这样 exit 1 的）。
+    $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
                Where-Object { $_.CommandLine -like '*main.py*' })
     if ($alive.Count -eq 0) {
         Remove-Item -LiteralPath $lock -Force

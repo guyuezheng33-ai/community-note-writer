@@ -228,13 +228,34 @@ def _recency_ts(p: PostWithContext) -> float:
         return 0.0
 
 
-def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序仍是 note-request 数；同分时新帖优先。
+def _reach_bucket(p: PostWithContext) -> int:
+    """曝光度粗分桶（log10，10 倍一档）。指标缺失时退回 0，只影响同分排序。
 
-    2026-12-12（官方 tips）：note 的评分窗口主要发生在发帖后 24h 内，越早发布
-    能吃到越多曝光与评分，因此同分时把更新的帖排前面。
+    2026-12-12（官方论文 App.B）：note 要有约 10 个评分才可能到 CRH，而 54% 的
+    NMR note 拿不到 10 个评分。曝光是拿到评分的必要条件，所以同 note-request 数
+    时优先高曝光帖；有曝光才有评分，有评分才有 CRH。
     """
-    return sorted(posts, key=lambda p: (selection_score(p), _recency_ts(p)), reverse=True)
+    eng = getattr(p.post, "engagement", None)
+    if not isinstance(eng, dict):
+        return 0
+    v = eng.get("impression_count")
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        return 0
+    return int(math.log10(v) * 10)
+
+
+def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
+    """主序 note-request 数；同分先看曝光档，再看新鲜度。
+
+    2026-12-12：request 数决定 CRH 先验（bucket0 10% → bucket4 30%），曝光决定
+    这条 note 能不能攒够 10 个评分，新鲜度决定还剩多少曝光时间。三者都不改
+    gate 判据，只决定处理顺序。
+    """
+    return sorted(
+        posts,
+        key=lambda p: (selection_score(p), _reach_bucket(p), _recency_ts(p)),
+        reverse=True,
+    )
 
 
 def _notes_per_run_cap() -> int:
