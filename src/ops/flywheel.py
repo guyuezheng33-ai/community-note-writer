@@ -38,10 +38,13 @@ MEDIUM_WEIGHT = 0.5
 class FlywheelAdvice:
     quality_rate: float | None
     n_evaluations: int
-    action: str  # HOLD / RAISE / LOWER / KEEP
+    action: str  # HOLD / RAISE / LOWER / KEEP / BLOCKED_BY_SERVER
     suggested_cap: int | None
     basis: str
     proxy: bool = True
+    # 最近一次被 X 服务端 403 收紧到的日上限（若有）；服务端才是硬约束。
+    server_cap: int | None = None
+    server_cap_day: str | None = None
 
     @property
     def can_apply_automatically(self) -> bool:
@@ -56,9 +59,29 @@ class FlywheelAdvice:
             "suggested_cap": self.suggested_cap,
             "basis": self.basis,
             "proxy": self.proxy,
+            "server_cap": self.server_cap,
+            "server_cap_day": self.server_cap_day,
             "current_cap": None,
             "requires_human_confirmation": True,
         }
+
+
+def latest_server_cap(state: Any) -> tuple[int | None, str | None]:
+    """最近一个 UTC 日被服务端 403 收紧到的日上限（跨日保守提示）。
+
+    ``day_caps`` 只在被拒后写入、只收紧不放大；新 UTC 日当天还没有记录时，
+    用最近一次观测值提示"服务端可能仍受限"，避免飞轮在服务端硬顶之下还建议
+    上调。返回 ``(cap, day)``；无记录返回 ``(None, None)``。不依赖 quota 模块，
+    直接读鸭子类型的 ``state.day_caps``，便于离线测试构造。
+    """
+    day_caps = getattr(state, "day_caps", None)
+    if not day_caps:
+        return None, None
+    day = max(day_caps.keys())
+    try:
+        return int(day_caps[day]), day
+    except (TypeError, ValueError):
+        return None, None
 
 
 def _bucket_value(bucket: str | None) -> float | None:
@@ -120,9 +143,48 @@ def advise(
     n: int,
     current_cap: int = ADMISSION_CAP,
     hard_cap: int = HARD_CAP,
+    server_cap: int | None = None,
+    server_cap_day: str | None = None,
 ) -> FlywheelAdvice:
-    """核心飞轮判据：低质量绝不上调；无数据 HOLD；高质量才建议上调到周线。"""
+    """核心飞轮判据：低质量绝不上调；无数据 HOLD；高质量才建议上调到周线。
+
+    ``server_cap`` 是最近一次 X 服务端 403 收紧到的日上限（见
+    :func:`latest_server_cap`）。它是比本地配置更硬的约束：当质量建议想超过
+    服务端上限时，一律收敛为 ``BLOCKED_BY_SERVER``，绝不输出一个会被 403 的
+    上调建议。runner 仍用配置 cap 探测、被拒后自行收紧，因此这里只是"别在
+    服务端硬顶下喊升配额"，不会把本地 cap 永久锁死。
+    """
     current_cap = max(0, min(current_cap, hard_cap))
+    base = _advise_quality(quality_rate, n, current_cap, hard_cap)
+    if server_cap is None:
+        return base
+    server_cap = max(0, min(int(server_cap), hard_cap))
+    wanted = base.suggested_cap if base.suggested_cap is not None else current_cap
+    if wanted <= server_cap:
+        # 质量建议本身不超过服务端上限：保留原动作，仅把服务端上限透传出去。
+        return FlywheelAdvice(base.quality_rate, base.n_evaluations, base.action,
+                              base.suggested_cap, base.basis, base.proxy,
+                              server_cap, server_cap_day)
+    day_txt = server_cap_day or "a recent UTC day"
+    reason = (
+        f"server enforced {server_cap}/day on {day_txt} (X API 403 daily limit); "
+        f"quality advice wanted {wanted}, but the binding server ceiling is "
+        f"{server_cap}. Do not raise DAILY_NOTE_CAP above it; the runner probes the "
+        f"configured cap and self-tightens on 403. Ask organizer/X about the "
+        f"scoring-round write quota."
+    )
+    return FlywheelAdvice(base.quality_rate, base.n_evaluations,
+                          "BLOCKED_BY_SERVER", server_cap, reason, base.proxy,
+                          server_cap, server_cap_day)
+
+
+def _advise_quality(
+    quality_rate: float | None,
+    n: int,
+    current_cap: int,
+    hard_cap: int,
+) -> FlywheelAdvice:
+    """纯质量飞轮判据（不含服务端硬顶）。"""
     if quality_rate is None or n == 0:
         return FlywheelAdvice(None, n, "HOLD", None,
                               "no real evaluator receipt (n=0); never raise on absence of data")
