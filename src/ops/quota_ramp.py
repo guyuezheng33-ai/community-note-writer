@@ -29,11 +29,15 @@ FLOOR = 5
 HARD_CAP = 65
 #: 每周 100 条 -> 平均每天 ceil(100/7)=15 条；cap 低于它就凑不满周线。
 WEEKLY_TARGET_PER_DAY = 15
-#: 计分期首日 = 本 writer 开始产生「计入配额」的 live note 的日期。
-#: 准入期（11-28~12-03）的 test-mode note 不计入 X 侧配额，理由是实测：
-#: 本地 state 近 30 天有 51 条，按 5x30d-avg 应给 8/天，但服务端实际第 6 条就 403
-#: 并写回 new_day_cap=5 —— 只有「test-mode 不计」才能解释这个 5。
-LIVE_START = date(2026, 12, 12)
+#: 早于该日期的提交一律视为准入期 test-mode note，不计入 X 侧配额。
+#: 依据：实测 2026-12-12 第 6 条被 403、服务端 cap=5。若把 11-28~12-03 的 41 条
+#: 也算进去（合计 51 条，DN=1.7 -> 应给 8/天），无法解释服务端的 5
+#: ⇒ 只有「准入期 test-mode 不计」能解释。
+#: 2026-12-12 修正：原先写 date(2026,12,12) 会把 12-11 UTC 那天真实的 5 条 live note
+#: 一起漏掉（events 里 5 条全为 test_mode=False，其中 4 条是新加坡凌晨 01:56~02:17
+#: = UTC 17:56~18:17 提交的），使本地 DN 只算 5 条、把爬坡日期推后。
+#: 改为 12-11：那天起全部为 live note，与服务端窗口一致。
+LIVE_START = date(2026, 12, 11)
 
 
 def _as_date(now: datetime | date | None) -> date:
