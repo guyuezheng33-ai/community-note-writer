@@ -563,6 +563,54 @@ def openweight_rewrite_fabricated_url(prompt: str, schema: dict, prev_note: str)
     return _parse_json_object(_make_openweight_request(payload))
 
 
+_CLAIM_REWRITE_FEEDBACK = """=== SELF-CHECK: ADDRESS THE POST'S CLAIM DIRECTLY ===
+The official scorer rated your previous draft {score:.2f} on "addresses the
+post's claim without opinion" (higher is better; the target is >= {target:.1f}).
+A low score means the draft drifts from the exact claim, adds opinion, or
+buried the correction. Rewrite it to score higher:
+
+Your previous draft (do NOT simply repeat it):
+{prev}
+
+Rewrite using ONLY the sources already provided above:
+1. Open by naming the post's specific claim, then state the concrete fact:
+   "X is not Y; according to <source>, it is Z." Address THAT claim, not a
+   related or peripheral one.
+2. Neutral, factual tone only — no opinion, sarcasm, or loaded words.
+3. Keep the same URLs and facts; do NOT add, remove or invent any fact,
+   number, or URL. Keep <=280 characters excluding URLs, M-class only.
+4. Return the same JSON schema (decision / note_text / misleading_tags).
+=== END SELF-CHECK ===
+"""
+
+
+def openweight_rewrite_low_claim(prompt: str, schema: dict, prev_note: str,
+                                 score: float, target: float) -> dict:
+    """openweight 专用：evaluate 分低于软目标时定向重写一次（低温、复用注入来源）。
+
+    只供 main 的 best-of-N 之后兜底调用；重写仍受同一离线 override 约束，
+    调用方会再次 gate，只有分更高且仍通过才采用——绝不放宽任何判据。
+    """
+    feedback = _CLAIM_REWRITE_FEEDBACK.format(
+        prev=(prev_note or "")[:500], score=score, target=target)
+    payload = {
+        "model": _OPENWEIGHT_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": _DEEPSEEK_SYSTEM
+                + "\nRequired JSON schema (informative, not enforced by the API):\n"
+                + json.dumps(schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": feedback + "\n" + _OPENWEIGHT_OVERRIDE + prompt},
+        ],
+        "response_format": {"type": "json_object"},
+        "max_tokens": 1400,
+        "temperature": 0.2,
+    }
+    return _parse_json_object(_make_openweight_request(payload))
+
+
 def get_grok_search_json_response(
     prompt: str,
     schema: dict,

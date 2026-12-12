@@ -471,6 +471,35 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     return best, best_result
 
 
+def _apply_claim_rewrite(note, g, post_id: str, ctx, context_description):
+    """best-of-N 之后：evaluate 分低于软目标时定向重写一次再 gate。
+
+    只有重写仍通过 gate 且分更高才采用（绝不放宽任何判据）；重写失败、分更低、
+    或 provider 不支持自检重写时一律保留原文。返回 (note, g)，可能原样返回。
+    """
+    if note is None or g is None or not g.passed \
+            or g.claim_opinion_score is None \
+            or g.claim_opinion_score >= min_claim_score():
+        return note, g
+    from note_writer.write_note import rewrite_for_claim
+    target = min_claim_score()
+    rtext = rewrite_for_claim(context_description or "", note.note_text,
+                              g.claim_opinion_score, target)
+    if not rtext:
+        return note, g
+    rg = gate(rtext, post_id, min_claim_score=target,
+              context_text=context_description, mode=ctx.get("url_gate_mode", "live"))
+    if rg.passed and rg.claim_opinion_score is not None \
+            and rg.claim_opinion_score > g.claim_opinion_score:
+        _log(ctx, "gate", post_id, decision="claim_rewrite_adopted",
+             old_claim=g.claim_opinion_score, new_claim=rg.claim_opinion_score)
+        return note.model_copy(update={"note_text": rtext}), rg
+    _log(ctx, "gate", post_id, decision="claim_rewrite_kept_original",
+         old_claim=g.claim_opinion_score,
+         new_claim=(rg.claim_opinion_score if rg else None))
+    return note, g
+
+
 def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True, ctx=None):
     post_id = post.post.post_id
     lines = ["\n" + "-" * 20, f"Post: {post_id}", "-" * 20]
@@ -513,6 +542,8 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
         notes, post_id, ctx,
         context_text=(first.context_description if first else None),
     )
+    note, g = _apply_claim_rewrite(note, g, post_id, ctx,
+                                   first.context_description if first else None)
     lines.append(f"\n*NOTE:*\n  {note.note_text if note else ''}\n" if note else "\n*NO CANDIDATE PASSED GATE*\n")
     if g:
         lines.append(f"\n*GATE:* passed={g.passed} reason={g.reason} "
