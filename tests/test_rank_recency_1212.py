@@ -53,6 +53,22 @@ class RankRecencyTest(unittest.TestCase):
         ordered = _rank_posts([orphan, fresh])
         self.assertIs(ordered[0], fresh)
 
+    def test_reach_beats_recency_within_same_score(self):
+        # 同 request 数时，曝光高的帖排前面（有评分才可能 CRH）
+        low = _ctx(10, 1)
+        low.post.engagement = {"impression_count": 12000}
+        high = _ctx(180, 1)
+        high.post.engagement = {"impression_count": 1600000}
+        ordered = _rank_posts([low, high])
+        self.assertIs(ordered[0], high)
+
+    def test_missing_engagement_is_zero_bucket(self):
+        a = _ctx(10, 1)
+        b = _ctx(600, 1)
+        b.post.engagement = {"impression_count": 900000}
+        ordered = _rank_posts([a, b])
+        self.assertIs(ordered[0], b)
+
 
 if __name__ == "__main__":
     unittest.main()
