@@ -139,6 +139,9 @@ class Alerts(unittest.TestCase):
         # 5/天 是公式下限，不是可以找 organizer 提额的设置项（2026-12-12 实测）
         self.assertIn("FORMULA floor", line)
         self.assertIn("cap ramp:", line)
+        # 物理上凑不满的周报 CAPPED，不要误报成"执行力不足"
+        self.assertIn("pace=CAPPED", line)
+        self.assertNotIn("pace=BEHIND", line)
         # 不应再给出"上调本地 DAILY_NOTE_CAP"这种无效建议
         self.assertNotIn("raise DAILY_NOTE_CAP after admission", line)
 
