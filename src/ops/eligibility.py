@@ -139,7 +139,12 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
         met = weeks_met(state, today)
         parts.append(f"eligibility: week {k}/{SCORING_WEEKS} · {w['count']}/{WEEK_TARGET} "
                      f"(met {met}/{SCORING_WEEKS}, need {WEEKS_NEEDED})")
-        parts.append(f"pace={pace_status(state, today)}")
+        # 服务端 cap×7 < 100 时，再怎么努力也凑不满本周 —— 报 CAPPED 而不是 BEHIND，
+        # 免得把"物理上限"误读成"执行力不足"（2026-12-12：cap 5 -> 35/周）。
+        if limit * 7 < WEEK_TARGET:
+            parts.append(f"pace=CAPPED({limit * 7}/week max, not a discipline problem)")
+        else:
+            parts.append(f"pace={pace_status(state, today)}")
         # 周线余量可观测性（2026-12-08）：cap×7−WEEK_TARGET 是每周能承受
         # 拒答/gate/候选不足波动的容错条数。纯展示，不改任何判据或 cap 值。
         # 负余量已由下方 cap×7<100 专门预警覆盖，不在此重复显示。
