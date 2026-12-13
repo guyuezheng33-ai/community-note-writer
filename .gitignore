@@ -1,6 +1,7 @@
 # Secrets
 .env
 .env.local
+.env.bak*
 
 # Runtime machine state (quota counter, idempotency set, cost audit log)
 data/ops/
