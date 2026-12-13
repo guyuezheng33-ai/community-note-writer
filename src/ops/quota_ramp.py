@@ -18,6 +18,7 @@ DN=10/30=0.33、5*DN=1.67 -> max(5, min(10, 1.67)) = **5**。
 """
 from __future__ import annotations
 
+import math
 from collections import deque
 from datetime import UTC, date, datetime, timedelta
 
@@ -90,11 +91,16 @@ def base_for(hr: float | None, total_notes: int, crnh_recent10: int = 0,
 
 
 def cap_for(dn_average: float, base: int | None = None) -> int:
-    """当日上限：max(5, min(base, 5x DN))，再压赛事硬顶 65。"""
+    """当日上限：max(5, floor(min(5x DN, base)))，再压赛事硬顶 65。
+
+    取整用 **floor**：官方原文是
+    `WL = max(5, floor(min(DN_30 * 5, WL_L)))`（AI Note Writer API 文档）。
+    原先用 round 会在 DN*5 = 5.5 这类边界上多算 1 条，把爬坡日期算早一天。
+    """
     raw = DN_MULTIPLIER * max(0.0, dn_average)
     if base is not None:
         raw = min(float(base), raw)
-    return max(FLOOR, min(HARD_CAP, round(raw)))
+    return max(FLOOR, min(HARD_CAP, math.floor(raw)))
 
 
 def project_caps(state: QuotaState, today: datetime | date | None = None,

@@ -54,6 +54,14 @@ def test_cap_for_respects_floor_hard_cap_and_base():
     assert quota_ramp.cap_for(1.0, base=None) == 5
 
 
+def test_cap_for_uses_floor_not_round():
+    """官方公式是 floor(min(5xDN, WL_L))；round 会在 .5 边界多算 1 条。"""
+    assert quota_ramp.cap_for(1.1) == 5    # 5.5 -> floor 5（round 会给 6）
+    assert quota_ramp.cap_for(1.3) == 6    # 6.5 -> floor 6（round 会给 7）
+    assert quota_ramp.cap_for(2.7) == 13   # 13.5 -> floor 13
+    assert quota_ramp.cap_for(2.0, base=9) == 9   # base 更低时由 base 决定
+
+
 def test_project_ramps_up_when_cap_is_filled_daily():
     s = _state({"2026-12-12": [f"l{i}" for i in range(5)]})
     caps = quota_ramp.project_caps(s, TODAY, days=30, base=None)
