@@ -25,6 +25,10 @@ def submit_note(
             "trustworthy_sources": True,
         },
     }
+    # 媒体 note 在 test_mode 下会被 API 直接拒绝
+    # （"Media notes are not allowed in test mode"），所以只在正式提交时下发。
+    if note.is_media_note and not test_mode:
+        payload["info"]["is_media_note"] = True
 
     cmd = [
         "xurl",

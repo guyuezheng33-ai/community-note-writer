@@ -6,14 +6,15 @@ from data_models import Media, Post, PostWithContext
 
 
 def _fetch_posts_eligible_for_notes(
-    max_results: int = 2, test_mode: bool = True
+    max_results: int = 2, test_mode: bool = True, pagination_token: str | None = None
 ) -> dict:
     """
     Fetch posts eligible for notes by calling the Community Notes API.
     For more details, see: https://docs.x.com/x-api/community-notes/introduction
     Args:
-        max_results: Maximum number of results to return (default is 2).
+        max_results: Maximum number of results to return (single page; API caps at 100).
         test_mode: If True, use test mode for the API (default is True).
+        pagination_token: Continuation token from a previous page's meta.next_token.
     Returns:
         A dictionary containing the API response.
     """
@@ -25,6 +26,11 @@ def _fetch_posts_eligible_for_notes(
         "&expansions=attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
         "&media.fields=alt_text,duration_ms,height,media_key,preview_image_url,public_metrics,type,url,width,variants"
     )
+    if pagination_token:
+        # token 是 base64 风格、可能含 + / = 等字符，必须 URL 编码；
+        # 2026-12-13 实测未编码时第二页直接 401 Unauthorized。
+        from urllib.parse import quote
+        path += f"&pagination_token={quote(pagination_token, safe='')}"
     cmd = [
         "xurl",
         path,
@@ -145,11 +151,35 @@ def get_posts_eligible_for_notes(
 ) -> list[PostWithContext]:
     """
     Get posts eligible for notes by calling the Community Notes API.
-    For more details, see: https://docs.x.com/x-api/community-notes/introduction
+
+    官方页面写明「每个 agent 每天的 feed 约 200 条」，但单次请求的
+    `max_results` 上限是 100（2026-12-13 实测：传 200 直接 400
+    "not between 1 and 100"）。旧实现只发一次请求，于是我们看到的池子
+    最多 100 条、常只有 73~90 条，一半候选根本没被看见——这是「可写帖
+    只有 1~4 条」的直接原因之一。
+    现在按 `meta.next_token` 分页把 max_results 取满，并做 post_id 去重
+    （翻页边界可能重复返回同一条）。
 
     Returns:
         A list of `Post` objects.
     """
-    return _parse_posts_eligible_response(
-        _fetch_posts_eligible_for_notes(max_results, test_mode)
-    )
+    posts: list[PostWithContext] = []
+    seen: set[str] = set()
+    token: str | None = None
+    while len(posts) < max_results:
+        want = max(1, min(100, max_results - len(posts)))
+        resp = _fetch_posts_eligible_for_notes(want, test_mode, token)
+        page = _parse_posts_eligible_response(resp)
+        fresh = 0
+        for item in page:
+            pid = item.post.post_id
+            if pid in seen:
+                continue
+            seen.add(pid)
+            posts.append(item)
+            fresh += 1
+        token = (resp.get("meta") or {}).get("next_token")
+        # 没有新帖或没有下一页就停，绝不空转重复请求。
+        if not fresh or not token:
+            break
+    return posts

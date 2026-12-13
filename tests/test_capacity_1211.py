@@ -25,17 +25,17 @@ class CoverageKTest(unittest.TestCase):
             self.assertEqual(main_mod.coverage_k(1, available=100), 1)
 
     def test_hit_rate_expands_candidates(self):
-        # 2026-12-12：K 仍按命中率放大，但不得超过 feed 端点 max_results 上限 100
-        # （12-11 直接把 134 传给 API 导致 400 崩批）。
+        # 2026-12-13：单页 max_results 仍 ≤100（超出 400），但分页后总量上限是
+        # FEED_TOTAL_MAX=300；K 只决定处理多少帖，单页切分在取帖函数内部完成。
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.15"}):
-            self.assertEqual(main_mod.coverage_k(20, available=1000), 100)
+            self.assertEqual(main_mod.coverage_k(20, available=1000), 134)
             self.assertEqual(main_mod.coverage_k(10, available=1000), 67)
 
     def test_bounded_by_available_and_ceiling(self):
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.1",
                                           "MAX_FEED_POSTS": "120"}):
-            # MAX_FEED_POSTS 也不能超过端点硬上限 100
-            self.assertEqual(main_mod.coverage_k(20, available=1000), 100)
+            # MAX_FEED_POSTS 是总取帖上限，不得超过 FEED_TOTAL_MAX
+            self.assertEqual(main_mod.coverage_k(20, available=1000), 120)
             self.assertEqual(main_mod.coverage_k(20, available=40), 40)
 
     def test_no_quota_no_work(self):
@@ -43,17 +43,17 @@ class CoverageKTest(unittest.TestCase):
             self.assertEqual(main_mod.coverage_k(0, available=999), 0)
 
     def test_hit_rate_floor_prevents_runaway(self):
-        """>1 或极小值都要夹紧，且最终仍受端点上限 100 约束。"""
+        """>1 或极小值都要夹紧，且最终仍受总取帖上限约束。"""
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.01"}):
-            self.assertEqual(main_mod.coverage_k(20, available=5000), 100)
+            self.assertEqual(main_mod.coverage_k(20, available=5000), 300)
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "3"}):
             self.assertEqual(main_mod.coverage_k(20, available=5000), 20)
 
     def test_feed_target_clamped_to_api_max(self):
-        """feed_target 同样不得越过 100，否则 fetch 直接 400 崩批。"""
+        """feed_target 不得越过 FEED_TOTAL_MAX；单页 100 由取帖函数内部切分。"""
         with mock.patch.dict(os.environ, {"EXPECTED_YIELD": "0.15",
                                           "MAX_FEED_POSTS": "500"}):
-            self.assertEqual(main_mod.feed_target(20, 0.15), 100)
+            self.assertEqual(main_mod.feed_target(20, 0.15), 134)
         with mock.patch.dict(os.environ, {"EXPECTED_YIELD": "0.5"}):
             self.assertEqual(main_mod.feed_target(20, 0.5), 40)
 

@@ -72,15 +72,20 @@ class WorkerFixture(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_worker(self, post_id: str, submit_effect):
-        note = SimpleNamespace(note_text="x https://a.example", post_id=post_id)
+        note = SimpleNamespace(note_text="x https://a.example", post_id=post_id,
+                               is_media_note=False)
         draft = mock.Mock(return_value=([note], None))
+        # 这条帖带 1 个 note request：本文件测的是「提交/拒绝怎么记账」，
+        # 不该被 0-request 子弹保护（_zero_request_guard）提前拦掉。
+        post_ctx = SimpleNamespace(
+            post=SimpleNamespace(post_id=post_id, engagement=None),
+            note_request_suggestions=[{"suggestion_id": "s1", "suggestion": "needs context"}])
         with mock.patch.object(main_mod, "_draft_candidates", draft), \
              mock.patch.object(main_mod, "_best_gated_candidate",
                                return_value=(note, gate_mod.GateResult(True, "passed", claim_opinion_score=0.1))), \
              mock.patch.object(main_mod, "submit_note", side_effect=submit_effect), \
              mock.patch.object(main_mod, "_log"):
-            out = main_mod._worker(SimpleNamespace(post=SimpleNamespace(post_id=post_id, engagement=None)),
-                                   dry_run=False, test_mode=False, ctx=self.ctx)
+            out = main_mod._worker(post_ctx, dry_run=False, test_mode=False, ctx=self.ctx)
         return out, draft.call_count
 
 
