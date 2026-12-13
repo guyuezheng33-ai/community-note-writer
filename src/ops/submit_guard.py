@@ -20,6 +20,9 @@ kind 取值（RUNBOOK.md 异常分支按此分类）：
   post_saturated 403，文案说"这个帖子上的 AI note 数量已达上限" —— 帖级饱和，只记 seen，
                 不计连续被拒、不停机（2026-12-11 真实踩坑：该 403 曾被误判为 auth，
                 一条饱和帖直接把当天整批停掉）
+  media_ineligible 403，文案说"User is not eligible to write media notes" —— 账号没有
+                媒体 note 权限，只影响这一条，只记 seen、不计连续被拒、不停机、不降额度
+                （2026-12-13 真实踩坑：同样的误判又停了一整天）
   client       其他 4xx（含 400）
   server       5xx
   unknown      抠不到状态码
@@ -34,7 +37,7 @@ from dataclasses import dataclass
 from ops import quota
 
 KINDS = ("quota", "rate_limited", "auth", "duplicate", "client", "server", "unknown",
-         "post_saturated")
+         "post_saturated", "media_ineligible")
 
 _STATUS_PATTERNS = (
     re.compile(r'"status"\s*:\s*"?(\d{3})\b'),
@@ -58,6 +61,15 @@ _DUP_WORDS = re.compile(r"already\s+(?:has|have|written|exists|submitted)|duplic
 _POST_SATURATED_WORDS = re.compile(
     r"notes?\s+on\s+this\s+post.{0,40}(?:limit|reached|exceeded)|"
     r"this\s+post.{0,40}(?:notes?\s+limit|reached\s+(?:its\s+)?limit)",
+    re.IGNORECASE)
+# 媒体 note 未授权（2026-12-13 实测原文）：
+#   {"detail":"Failed to create a note. User is not eligible to write media notes.",
+#    "status":403,"title":"Forbidden"}
+# 这不是凭据失效、也不是当天额度用完，而是**账号没有媒体 note 权限**：
+# 已被误判为 auth 一天之内把整批停掉（16 条候选直接空转）。只影响带
+# is_media_note 的那一条，必须只跳过本帖、不计连续被拒、不停机、不降额度。
+_MEDIA_INELIGIBLE_WORDS = re.compile(
+    r"not\s+eligible\s+to\s+write\s+media\s+notes?|media\s+notes?\s+(?:are\s+)?not\s+(?:allowed|permitted)",
     re.IGNORECASE)
 
 
@@ -133,6 +145,8 @@ def classify(detail: str) -> Rejection:
     status = extract_status(text)
     if _POST_SATURATED_WORDS.search(text):
         kind = "post_saturated"
+    elif _MEDIA_INELIGIBLE_WORDS.search(text):
+        kind = "media_ineligible"
     elif status == 409 or _DUP_WORDS.search(text):
         kind = "duplicate"
     elif status == 429:
@@ -182,7 +196,7 @@ def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
           cap: int | None = None) -> GuardDecision:
     """调用方需持锁。记账 -> 降速 -> 必要时停机。返回本次决定，供日志与 RUN SUMMARY。"""
     day = quota.utc_day(now)
-    per_post = rej.kind in ("duplicate", "post_saturated")
+    per_post = rej.kind in ("duplicate", "post_saturated", "media_ineligible")
     counts = not per_post
     streak = quota.record_rejection(state, post_id, rej.status, rej.kind, rej.detail, now,
                                     counts_toward_streak=counts)

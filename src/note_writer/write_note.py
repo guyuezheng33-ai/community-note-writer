@@ -110,6 +110,25 @@ def _pick_bucket(tags: set, has_media: bool, buckets: dict) -> str | None:
     return best_key
 
 
+def _should_mark_media_note(post_with_context: PostWithContext, tags: list) -> bool:
+    """媒体 note 判定：帖必须真的带媒体，且模型判定的成因是「媒体被篡改」。
+
+    2026-12-13 用官方 12-11 全量快照（342 万条 note）实证，2026 年 M 类：
+      普通 note              CRH 10.31%
+      媒体 note              CRH 16.45%
+      媒体 note + 篡改媒体   CRH 22.12% / CRNH 1.72% / 永远不被判定 76.16%
+    机制是媒体 note 会挂到「所有包含该媒体的帖」上，曝光面远大于单帖 note，
+    因此被评级者看到的概率显著更高。只在成因确为 manipulated_media 时才标记，
+    避免把普通文字纠错错挂成媒体 note。
+    MEDIA_NOTES=false 可整体回滚为旧行为（不下发该字段）。
+    """
+    if os.getenv("MEDIA_NOTES", "true").strip().lower() in ("false", "0", "no"):
+        return False
+    if not post_with_context.post.media:
+        return False
+    return any(t == MisleadingTag.manipulated_media for t in tags)
+
+
 def _signal_context(post_with_context: PostWithContext, limit: int = 3) -> tuple:
     """返回 (few-shot 文本, 命中的桶 key)。桶为空时返回 ("", "")。"""
     signals = get_signals()
@@ -380,12 +399,14 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
                     note_text = rtext
             except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
                 pass
+    note_tags = [MisleadingTag(t) for t in response["misleading_tags"]]
     return NoteResult(
         post=post_with_context,
         note=ProposedMisleadingNote(
             post_id=post_with_context.post.post_id,
             note_text=note_text,
-            misleading_tags=[MisleadingTag(t) for t in response["misleading_tags"]],
+            misleading_tags=note_tags,
+            is_media_note=_should_mark_media_note(post_with_context, note_tags),
             source_authority=src_authority,
             weak_sources_only=weak_only,
         ),

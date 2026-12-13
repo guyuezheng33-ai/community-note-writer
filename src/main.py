@@ -77,6 +77,12 @@ def _env_int(name: str, default: int) -> int:
 # 命中率放大（决定处理多少帖），但单次能从 feed 取到的上限就是 100。
 FEED_API_MAX = 100
 
+# 2026-12-13：FEED_API_MAX 是「单页」上限，不是「一天能看多少」。分页拿到
+# meta.next_token 之后，官方每日约 200 条的 feed 其实可以全量翻完；旧代码把
+# fetch_n 也夹在 100，等于每天有一半候选从未进入过滤漏斗（实测 24h 窗口下
+# 100 条只剩 2 条可写，200 条剩 5 条）。这里单独给一个总上限。
+FEED_TOTAL_MAX = 300
+
 
 def feed_target(cap: int | None = None, expected_yield: float | None = None) -> int:
     """填满当日 cap 所需的候选帖子数 = ceil(cap / yield)。
@@ -91,7 +97,7 @@ def feed_target(cap: int | None = None, expected_yield: float | None = None) -> 
     target = math.ceil(limit / y)
     # ④ 上限保护：feed 拉太多只会拉回同一批已 seen/attempted 帖，徒增 API
     # 开销。官方 feed 单次实际可见量有上限，这里给一个保守产品上限。
-    ceiling = min(_env_int("MAX_FEED_POSTS", FEED_API_MAX), FEED_API_MAX)
+    ceiling = min(_env_int("MAX_FEED_POSTS", FEED_TOTAL_MAX), FEED_TOTAL_MAX)
     return min(target, ceiling)
 
 
@@ -116,7 +122,7 @@ def coverage_k(remaining: int, hit_rate: float | None = None, available: int | N
             r = 1.0
     r = min(max(r, 0.05), 1.0)
     k = remaining if r >= 1.0 else math.ceil(remaining / r)
-    k = min(k, _env_int("MAX_FEED_POSTS", FEED_API_MAX), FEED_API_MAX)
+    k = min(k, _env_int("MAX_FEED_POSTS", FEED_TOTAL_MAX), FEED_TOTAL_MAX)
     if available is not None:
         k = min(k, available)
     return max(k, 0)
@@ -310,6 +316,14 @@ def _log(ctx, stage, post_id, **fields) -> None:
         print(f"[warn] telemetry write failed: {exc}")
 
 
+def _tags_of(note):
+    """观测用：把 note 的标签取成字符串列表；结构不符时返回 None（不抛）。"""
+    tags = getattr(note, "misleading_tags", None) if note else None
+    if not isinstance(tags, (list, tuple)):
+        return None
+    return [getattr(t, "value", str(t)) for t in tags]
+
+
 def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
     """Return (candidate notes, first result). n=1 is the original behaviour."""
     import note_writer.llm_util as lu
@@ -330,7 +344,13 @@ def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
              # 的真实原因、44 条拒答的来源覆盖都无法诊断。纯记录，不改判据。
              error=(result.error if decision == "error" else None),
              source_authority=result.source_authority,
-             weak_sources_only=result.weak_sources_only)
+             weak_sources_only=result.weak_sources_only,
+             # 观测项：本条产出的标签与是否声明为媒体 note。此前 tags 从未落盘，
+             # 无法验证「模型在带媒体帖上到底选了哪个成因」，也就无法判断
+             # is_media_note 这条 16.45% vs 10.31% 的杠杆是否真的被触发。
+             misleading_tags=_tags_of(result.note),
+             is_media_note=(bool(getattr(result.note, "is_media_note", False))
+                            if result.note else None))
         if first is None:
             first = result
         if result.note:
@@ -502,6 +522,26 @@ def _apply_claim_rewrite(note, g, post_id: str, ctx, context_description):
     return note, g
 
 
+def _zero_request_guard(post: PostWithContext, note, test_mode: bool = False):
+    """0 note request 的帖上只准交媒体 note，否则跳过（返回原因字符串）。
+
+    官方 feed 里约一半帖没有任何 note request；没有 request 就几乎不会有人把
+    这条帖送进 rater 队列，普通 note 在上面等于把每日配额扔进黑洞。唯一例外
+    是媒体 note：它挂到「所有包含该媒体的帖」上，不看本帖的 request 队列——
+    这正是 2026 年媒体 note CRH 16.45% vs 普通 10.31% 的机制来源。
+    返回 None 表示允许提交。ZERO_REQUEST_MEDIA_ONLY=false 可关闭本保护。
+    test_mode 提交不消耗真实配额，因此不做该保护。
+    """
+    if test_mode:
+        return None
+    if os.getenv("ZERO_REQUEST_MEDIA_ONLY", "true").strip().lower() in ("false", "0", "no"):
+        return None
+    n_req = len(getattr(post, "note_request_suggestions", None) or [])
+    if n_req > 0 or bool(getattr(note, "is_media_note", False)):
+        return None
+    return "zero_request_non_media"
+
+
 def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True, ctx=None):
     post_id = post.post.post_id
     lines = ["\n" + "-" * 20, f"Post: {post_id}", "-" * 20]
@@ -560,8 +600,20 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
     if dry_run:
         lines.append("\n*DRY RUN - not submitted*\n")
         print("".join(lines) + "\n")
-        _log(ctx, "submit", post_id, decision="dry", claim_score=g.claim_opinion_score)
+        _log(ctx, "submit", post_id, decision="dry", claim_score=g.claim_opinion_score,
+             is_media_note=bool(getattr(note, "is_media_note", False)))
         return ("dry", "")
+
+    # 配额很贵（10 条子弹决定 T 是否撞上 20 的悬崖），0 request 帖只放行媒体 note。
+    zero_req = _zero_request_guard(post, note, test_mode)
+    if zero_req:
+        lines.append(f"\n*SKIPPED — NO RATER CAN SEE THIS POST*: {zero_req}\n")
+        print("".join(lines) + "\n")
+        _log(ctx, "submit", post_id, decision="skip", reason=zero_req,
+             claim_score=g.claim_opinion_score, is_media_note=False)
+        with ctx["lock"]:
+            quota.mark_attempted(ctx["state"], post_id)
+        return ("skip", zero_req)
 
     # Reserve under the lock so concurrent workers cannot both pass the cap.
     state, lock = ctx["state"], ctx["lock"]
@@ -629,7 +681,10 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
          # rater 在看——0 request 的帖几乎拿不到评级，也就没有 CRH。落日志以便
          # 日后把「requested vs 0-request」的 CRH 率分开核对。
          note_request_count=len(getattr(post, "note_request_suggestions", None) or []),
-         suggested_link_count=len(getattr(post, "suggested_source_links_with_counts", None) or []))
+         suggested_link_count=len(getattr(post, "suggested_source_links_with_counts", None) or []),
+         # 观测项：本条是否以媒体 note 提交。快照隔天才能看到 isMediaNote，
+         # 落日志用于「提交声明 vs 官方回执」对账。
+         is_media_note=bool(getattr(note, "is_media_note", False)))
     return ("submitted", "")
 
 
@@ -741,7 +796,8 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     need = feed_target(cap, assumed_yield)
     fetch_n = need if num_posts is None else num_posts
     # 无论 K 或 CLI 传多大，都不得超过 feed 端点的 max_results 上限（否则 400 崩批）。
-    fetch_n = max(1, min(int(fetch_n), FEED_API_MAX))
+    # 分页后总上限是 FEED_TOTAL_MAX；单页 100 的限制由 get_posts_eligible_for_notes 内部处理。
+    fetch_n = max(1, min(int(fetch_n), FEED_TOTAL_MAX))
     print(f"Feed target: {fetch_n} posts (cap={cap}, assumed_yield={assumed_yield:.2f}; "
           "product assumption, not measured)")
     print(f"Getting up to {fetch_n} eligible posts (test_mode={test_mode})")
