@@ -72,13 +72,21 @@ def analyse(notes: list[dict]) -> dict:
             return 0
 
     newest_first = sorted(per_note, key=_key, reverse=True)
-    last10 = newest_first[:10]
-    last5 = newest_first[:5]
+    # 官方口径（AI Note Writer API 文档）：NH_5 / NH_10 = "last 5/10 notes **with a
+    # non-NMR status**"。NMR（needs_more_ratings）的 note 还没拿到 ≥5 评级，既不计入
+    # 熔断，也不该占掉「近 5 条」的名额——否则一堆 pending 会把真实 CRNH 挤出窗口，
+    # 让我们高估自己的额度、然后被 403 打回来。
+    resolved = [n for n in newest_first if n["status"] in (STATUS_HELPFUL | STATUS_NOT_HELPFUL)]
+    last10 = resolved[:10]
+    last5 = resolved[:5]
     crnh10 = sum(1 for n in last10 if n["status"] in STATUS_NOT_HELPFUL)
     crnh5 = sum(1 for n in last5 if n["status"] in STATUS_NOT_HELPFUL)
-    hr = (counts["crh"] - counts["crnh"]) / total if total else 0.0
-    hr20 = hr if total < 20 else None
-
+    # HR 同理只算「已定状态」的 note（官方要求 ≥10 评分；本地拿不到评分数，用状态代理）。
+    denom = len(resolved)
+    hr = (counts["crh"] - counts["crnh"]) / denom if denom else 0.0
+    recent20 = resolved[:20]
+    hr20 = (sum(1 for n in recent20 if n["status"] in STATUS_HELPFUL)
+            - sum(1 for n in recent20 if n["status"] in STATUS_NOT_HELPFUL)) / len(recent20) if recent20 else hr
     if crnh10 >= 8:
         wl, why = 2, "killswitch: 近10条 CRNH>=8"
     elif crnh5 >= 3:
@@ -86,18 +94,24 @@ def analyse(notes: list[dict]) -> dict:
     elif total < 20:
         wl, why = 10, f"new writer: T={total}<20"
     else:
-        wl, why = _wl_from_hr(hr, hr20 if hr20 is not None else hr), "quota ramp"
+        wl, why = _wl_from_hr(hr, hr20), "quota ramp"
 
     return {
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "total_live_notes": total,
+        "resolved_notes": denom,
         "counts": counts,
-        "hit_rate_all": round(hr, 4),
+        "hit_rate": round(hr, 4),
+        "hit_rate_all": round((counts["crh"] - counts["crnh"]) / total if total else 0.0, 4),
         "crnh_last10": crnh10,
         "crnh_last5": crnh5,
         "predicted_daily_limit": wl,
         "reason": why,
-        "caveat": "HR 用全部 live note 近似 HR14d/HR100；官方口径只统计有>=10评分的 note。",
+        "caveat": (
+            "hit_rate 只用已定状态（非 NMR）的 note，对应官方 HR_14d/HR_100 里"
+            "「≥10 评分」的口径；本地拿不到评分数，用状态做代理，"
+            "所以 pending 多时 hit_rate 会比全量口径高、更接近官方。"
+        ),
         "notes": per_note,
     }
 

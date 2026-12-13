@@ -624,7 +624,12 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
          # 供离线复盘（src/offline/grok_crosscheck.py）配对"帖文→note"，
          # 截断 500 字；只写日志，不参与任何判据。
          post_text=(getattr(post.post, "text", "") or "")[:500],
-         note_text=(getattr(note, "note_text", "") or "")[:500])
+         note_text=(getattr(note, "note_text", "") or "")[:500],
+         # 观测项（不参与判据）：官方 note request 数决定这条帖在 CN 端有没有
+         # rater 在看——0 request 的帖几乎拿不到评级，也就没有 CRH。落日志以便
+         # 日后把「requested vs 0-request」的 CRH 率分开核对。
+         note_request_count=len(getattr(post, "note_request_suggestions", None) or []),
+         suggested_link_count=len(getattr(post, "suggested_source_links_with_counts", None) or []))
     return ("submitted", "")
 
 
