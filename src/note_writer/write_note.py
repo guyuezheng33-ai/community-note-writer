@@ -292,6 +292,10 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
             desc += "\n" + block + "\n"
     fewshot, _matched_bucket = _signal_context(post_with_context)
     try:
+        # 注意：函数名是历史遗留（最初只有 xAI/Grok 档）。它是 provider 分派器：
+        # LLM_PROVIDER=openweight 时只走 Qwen 端点（见 llm_util.get_grok_search_json_response），
+        # 本提交路径不会发起任何 api.x.ai 调用。Grok 仅允许出现在 src/offline/ 的离线分析里，
+        # 禁止进入「Qwen 起草 -> Grok 评审 -> Qwen 据反馈修改 -> 提交」的生成循环（主办方 Brad 2026-12-13 邮件）。
         response = get_grok_search_json_response(
             _get_prompt_for_note_writing(desc, fewshot), NOTE_RESPONSE_SCHEMA,
             candidate_index=candidate_index,
