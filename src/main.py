@@ -326,28 +326,26 @@ def _request_bucket(p: PostWithContext) -> int:
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序：note-request 桶 > 曝光增速 > 绝对曝光 > 新鲜度 > selection_score。
+    """主序：note-request 桶 > 绝对曝光 > 曝光增速 > 新鲜度 > selection_score。
 
-    2026-12-14 第三轮调整（证据：把 MIN_NOTE_REQUESTS 从硬门槛 2 降到 1 后，
-    400 帖里候选从 11 涨到 20，但产量仍不够 5 条/天；而 request 0 vs 1 的 CRH
-    先验几乎相同）：
-      - 硬门槛会把带 request 的老帖整片砍掉，却换不来先验提升 → 改为排序信号；
-      - request>=2 的帖先处理（先验 19.7%~30.4%），不足 5 条时再用 0/1 的补；
-      - 其余仍按 2026-12-14 第二轮的证据链：
-      - 官方 bridges 规则要求 5+ 正因子 + 5+ 负因子共 10 个评分者同意，所以
-        "拿到足够评分"才是 CRH 的前置条件，笔记质量只是必要条件；
-      - 绝对曝光高但已定型的帖，新 note 挂上去很难再被足够多人看到；正在传播
-        中的帖（曝光/小时高）才会持续把 note 推给新的人 → 增速排第一；
-      - 带媒体不再排第一：官方规定 AI Writers 需 90 天内 100+ Writing Impact
-        才有媒体 note 资格，我们为 0，MEDIA_NOTES 已关闭，媒体帖不再有额外
-        曝光面收益，仅按普通帖处理；
-      - 新鲜度与 note-request 数保持原有理由（评分窗口集中在前 24h；n_sugg 降序
-        会系统性把人送进写不出 note 的娱乐八卦帖）。
-    四者都不改 gate 判据，只决定处理顺序。
+    2026-12-14 第四轮（关键证据：cn.db 全量 342 万条 note）
+      - 把状态判定过的 note 按 cls 分组：MISINFORMED 类一旦判定，CRH 占 78.2%
+        (367941/470667)；NOT_MISLEADING 类几乎必死 (165/59710 = 0.28%)。
+      - 也就是说 note 质量不是主要矛盾，"能不能凑够约 10 个评分者进入判定"
+        才是。全库 85% 的 note 永远停在 pending（2052742/2413668）。
+      - 判定率由"有多少人真正看到这条 note"决定，而 CN 把待评分 note 按影响
+        排序推给评分者，所以绝对曝光比"当前增速"更直接。老帖增速低但曝光高，
+        仍会持续被评分者看到；增速只在曝光同档时才有区分度。
+
+    2026-12-14 第三轮（保留）：
+      - note-request 数按 calibration 分桶：0/1 条约 10%，2 条 19.7%，3 条 24.4%，
+        4 条 30.4%。0 与 1 无差别 → 并桶；>=2 逐级优先。
+      - 硬门槛会把带 request 的老帖整片砍掉却换不来先验提升 → 改为排序信号。
+    不改任何 gate 判据，只决定处理顺序。
     """
     return sorted(
         posts,
-        key=lambda p: (_request_bucket(p), _velocity_bucket(p), _reach_bucket(p),
+        key=lambda p: (_request_bucket(p), _reach_bucket(p), _velocity_bucket(p),
                        _recency_ts(p), selection_score(p)),
         reverse=True,
     )
