@@ -1,8 +1,13 @@
-"""领奖资格线守护：8 计分期里 >=6 周、每周 >=100 条 note。
+"""领奖资格线守护：8 计分期里 >=6 周、每周 >=35 条 note。
 
-官方原文（wsdmcup2027.github.io "To claim a prize"，本轮已核）：
+官方原文（wsdmcup2027.github.io "To claim a prize" + 12-11 官方邮件，两处一致）：
   * 计分期 2026-12-12 → 2027-02-05（含端点共 56 天 = 8×7）。
-  * 8 周里至少 6 周、每周提交 >=100 条 note，否则无论名次如何都无领奖资格。
+  * 8 周里至少 6 周、每周提交 >=35 条 note，否则无论名次如何都无领奖资格。
+  * 2026-12-11 之前是 100/周，之后改为 35/周（changce 记录见
+    _claude/ELIGIBILITY_RULE_CHANGE_20261211.md）。
+
+WEEK_TARGET=35 同时解释了观测到的每日配额：35/7 = 5。资格期 100/周（≈14/天）
+在计分期统一降为 35/周（5/天），官方说明各队 feed 尺寸一致，故降幅对所有队相同。
 
 周界解释（声明的假设，UNVERIFIED）：官方未明说周界对齐方式；此处按
 「自 2026-12-12 起连续 7 天为一周」切块，8 块恰好铺满计分期。若官方按
@@ -10,12 +15,11 @@ ISO 周或其他对齐，仅需改 SCORING_START 一处；quota.weekly_counts �
 周口径保留作对照，不混用。
 
 另两条保护：
-  * 周中进度预警（产品规则）：当前周已过 e 天，提交数低于 100*e/7 的 80% 即 BEHIND。
+  * 周中进度预警（产品规则）：当前周已过 e 天，提交数低于 35*e/7 的 80% 即 BEHIND。
   * 连续 14 天 0 提交 → CRITICAL。2026-12-05 起这是**官方事实**：14 天不活跃会暂停
     API feed（见 AUDIT.md §1 事实基线）。更早的 N 天断线报警见 ops/guard.py。
 
-cap 自检：DAILY_NOTE_CAP × 7 < 100 时永远凑不满周线（admission 期 10/day
-= 70/周），必须在转正后上调 cap —— 本模块每次 run 显式提醒。
+cap 自检：DAILY_NOTE_CAP × 7 < 35 时永远凑不满周线（即 cap<5），必须上报 organizer。
 """
 from datetime import UTC, date, datetime, timedelta
 
@@ -24,7 +28,7 @@ from ops.quota import QuotaState, effective_cap, today_cap
 
 SCORING_START = date(2026, 12, 12)
 SCORING_WEEKS = 8
-WEEK_TARGET = 100
+WEEK_TARGET = 35
 WEEKS_NEEDED = 6
 PACE_WARN_RATIO = 0.8
 ZERO_STREAK_CRITICAL = 14

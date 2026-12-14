@@ -73,17 +73,21 @@ class TestZeroSubmitAlert(unittest.TestCase):
 
 class TestWeekLines(unittest.TestCase):
     def test_current_week_math(self):
-        # week 1 = 12-12..12-18；今天 12-15（含今天还剩 4 天），已交 40 条 live
+        # week 1 = 12-12..12-18；今天 12-15（含今天还剩 4 天），已交 40 条 live。
+        # 2026-12-11 起周线由 100 改为 35（官方邮件 + 官网一致），故 gap = 35-40 < 0，
+        # 本周已达标，need 按 0 显示。
         st = quota.QuotaState(days={"2026-12-12": ["x"] * 15, "2026-12-13": ["y"] * 15,
                                     "2026-12-14": ["z"] * 10})
         line = guard.week_lines(st, today=date(2026, 12, 15), cap=15)[0]
-        self.assertEqual(line.split(" · ")[:5],
-                         ["WEEK 1/8", "40/100", "gap 60", "4 day(s) left incl. today", "need 15/day"])
+        self.assertEqual(line.split(" · ")[:4],
+                         ["WEEK 1/8", "40/35", "gap 0", "4 day(s) left incl. today"])
 
     def test_unreachable_flag(self):
+        # 12-12 只交 2 条，今天 12-17（还剩 2 天），目标 35 → 还差 33，每天需 17 条，
+        # 而 cap=15 < 17，故标记 UNREACHABLE。
         st = quota.QuotaState(days={"2026-12-12": ["x"] * 2})
         line = guard.week_lines(st, today=date(2026, 12, 17), cap=15)[0]
-        self.assertIn("need 49/day", line)
+        self.assertIn("need 17/day", line)
         self.assertIn("UNREACHABLE at today's cap 15", line)
 
     def test_test_days_excluded_from_week(self):
