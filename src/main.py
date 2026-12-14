@@ -37,6 +37,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import dotenv
 
@@ -252,6 +253,50 @@ def _reach_bucket(p: PostWithContext) -> int:
     return int(math.log10(v) * 10)
 
 
+def _velocity_bucket(p: PostWithContext) -> int:
+    """曝光增速粗分桶：impression_count / 已发布小时数，log10 后 10 倍一档。
+
+    2026-12-14：我们 20 条 live note 里 19 条过了 3 天仍停在 Needs More Ratings。
+    官方 bridges 规则要求每条 note 至少有 5 个正因子 + 5 个负因子共 10 个评分者
+    同意，所以"能不能拿到 10 个评分"才是 CRH 的前置条件，而不是"写得多好"。
+    绝对曝光高的帖如果已经定型（发布已久、增长停滞），新 note 挂上去很难再被
+    足够多人看到；正在传播中的帖（曝光/小时高）才会持续把 note 推给新的人。
+    指标缺失或时间无法解析时退回 0，只影响同分排序。
+    """
+    eng = getattr(p.post, "engagement", None)
+    if not isinstance(eng, dict):
+        return 0
+    v = eng.get("impression_count")
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        return 0
+    age_h = _age_hours(p)
+    if age_h is None or age_h <= 0:
+        age_h = 1.0
+    age_h = max(age_h, 0.5)  # 防止极新帖把分母压到 0 造成虚假高增速
+    return int(math.log10(v / age_h) * 10)
+
+
+def _age_hours(p: PostWithContext):
+    """帖子已发布小时数；解析失败返回 None。
+
+    显式把末尾 Z 换成 +00:00：feed 里的 created_at 是 RFC3339 的 Z 形式，
+    3.11 之前的 fromisoformat 不认 Z，直接替换比依赖版本行为更稳。
+    """
+    raw = getattr(p.post, "created_at", None)
+    if not raw:
+        return None
+    try:
+        text = str(raw)
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        t = datetime.fromisoformat(text)
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - t).total_seconds() / 3600.0
+    except Exception:  # noqa: BLE001 - 时间格式异常不应拖垮排序
+        return None
+
+
 def _has_media(p: PostWithContext) -> int:
     """帖是否带图片/视频（0/1，仅用于排序）。
 
@@ -263,23 +308,24 @@ def _has_media(p: PostWithContext) -> int:
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序：带媒体 > 曝光档 > 新鲜度 > note-request 数。
+    """主序：曝光增速 > 绝对曝光 > 新鲜度 > note-request 数。
 
-    2026-12-14 调整（实测驱动，n=40 真实 feed）：
-      - 带媒体仍排第一（manipulated_media 类历史 100% High / 14.09% CRH，CRNH 仅 0.8%）；
-      - 曝光档提到 request 数之前：note 要有约 10 个评分才可能 CRH，而 54% 的 note
-        拿不到 10 个评分，曝光是拿到评分的必要条件；
-      - 新鲜度提前：评分窗口集中在发帖后 24h 内；
-      - **note-request 数降为最后的 tie-break**：今日实测 40 条真实 feed，
-        n_sugg=0 的帖有 8 条可写、n_sugg 高的反而全是娱乐八卦（Huda / Pawn Stars /
-        Kai Cenat），按 n_sugg 降序会系统性把人先送进写不出 note 的帖。
-        旧 holdout 的 2.177 lift 测的是"帖最终有 CRH"（别人写的），且新 feed 无法复测，
-        与"我们写能 CRH"不是同一目标函数，故不再作主序。
+    2026-12-14 第二轮调整（证据：我们 20 条 live note 里 19 条过 3 天仍 pending）：
+      - 官方 bridges 规则要求 5+ 正因子 + 5+ 负因子共 10 个评分者同意，所以
+        "拿到足够评分"才是 CRH 的前置条件，笔记质量只是必要条件；
+      - 绝对曝光高但已定型的帖，新 note 挂上去很难再被足够多人看到；正在传播
+        中的帖（曝光/小时高）才会持续把 note 推给新的人 → 增速排第一；
+      - 带媒体不再排第一：官方规定 AI Writers 需 90 天内 100+ Writing Impact
+        才有媒体 note 资格，我们为 0，MEDIA_NOTES 已关闭，媒体帖不再有额外
+        曝光面收益，仅按普通帖处理；
+      - 新鲜度与 note-request 数保持原有理由（评分窗口集中在前 24h；n_sugg 降序
+        会系统性把人送进写不出 note 的娱乐八卦帖）。
     四者都不改 gate 判据，只决定处理顺序。
     """
     return sorted(
         posts,
-        key=lambda p: (_has_media(p), _reach_bucket(p), _recency_ts(p), selection_score(p)),
+        key=lambda p: (_velocity_bucket(p), _reach_bucket(p), _recency_ts(p),
+                       selection_score(p)),
         reverse=True,
     )
 

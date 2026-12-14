@@ -1,12 +1,14 @@
-"""选帖排序：媒体 > 曝光档 > 新鲜度 > note-request 数（2026-12-14 改）。
+"""选帖排序：曝光增速 > 绝对曝光 > 新鲜度 > note-request 数（2026-12-14 二改）。
 
 背景演进：
   - 2026-12-12：官方 tips 指出评分窗口集中在发帖后 24h 内，原 sorted(score) 在大量
     同分帖之间没有次序，会先处理到较旧的帖，故引入新鲜度作次级键。
-  - 2026-12-14：40 条真实 feed 实测显示 note_request 数与"是否值得写 note"无关
-    （n_sugg=0 的帖有 8 条可写，n_sugg 高的反而全是娱乐八卦），按 n_sugg 降序会先
-    撞进写不出 note 的帖。故 media 仍第一、曝光升为第二、新鲜度第三，
-    request 数降为最后的 tie-break。
+  - 2026-12-14 一改：40 条真实 feed 实测显示 note_request 数与"是否值得写 note"无关，
+    按 n_sugg 降序会先撞进写不出 note 的娱乐八卦帖，故降为 tie-break。
+  - 2026-12-14 二改：官方 bridges 规则要求每条 note 至少 10 个两极评分者同意，
+    而我们 20 条 live note 有 19 条过 3 天仍 pending——绝对曝光高但已定型的帖，
+    新 note 挂上去很难再被看到。改为按"曝光/小时"（增速）排序；带媒体不再优先，
+    因为 AI Writer 需 100+ Writing Impact 才有媒体 note 资格，我们是 0。
 """
 from __future__ import annotations
 
@@ -66,12 +68,23 @@ class RankRecencyTest(unittest.TestCase):
         ordered = _rank_posts([base, more])
         self.assertIs(ordered[0], more)
 
-    def test_media_outranks_everything(self):
+    def test_velocity_outranks_media_and_reach(self):
+        # 2026-12-14 二改：带媒体不再优先（我们无媒体 note 资格），
+        # 正在传播的高增速帖排最前。
         old_low = _with_photo(_ctx(700, 0))
         new_high = _ctx(5, 5)
         new_high.post.engagement = {"impression_count": 5000000}
         ordered = _rank_posts([new_high, old_low])
-        self.assertIs(ordered[0], old_low)
+        self.assertIs(ordered[0], new_high)
+
+    def test_same_reach_younger_post_wins(self):
+        # 绝对曝光相同，但年轻帖的增速更高 → 它还在传播，应排前面
+        older = _ctx(720, 0)   # 12h
+        younger = _ctx(120, 0)  # 2h
+        for p in (older, younger):
+            p.post.engagement = {"impression_count": 1000000}
+        ordered = _rank_posts([older, younger])
+        self.assertIs(ordered[0], younger)
 
     def test_missing_created_at_does_not_crash(self):
         # created_at 在 Post 里是必填，这里是防御性分支：外部传入 duck-typed 对象。
