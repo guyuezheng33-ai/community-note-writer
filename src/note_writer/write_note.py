@@ -31,12 +31,20 @@ NOTE_RESPONSE_SCHEMA = {
             "enum": ["WRITE NOTE", NO_NOTE_NEEDED, NOT_ENOUGH_EVIDENCE],
         },
         "note_text": {"type": "string"},
+        "media_manipulated": {
+            "type": "boolean",
+            "description": (
+                "True only when the media attached to the post is itself the problem: "
+                "AI-generated, digitally altered, or real footage from a different event/time. "
+                "False when the post's media is genuine or the error is purely in the text."
+            ),
+        },
         "misleading_tags": {
             "type": "array",
             "items": {"type": "string", "enum": [tag.value for tag in MisleadingTag]},
         },
     },
-    "required": ["decision", "note_text", "misleading_tags"],
+    "required": ["decision", "note_text", "media_manipulated", "misleading_tags"],
     "additionalProperties": False,
 }
 
@@ -127,6 +135,20 @@ def _should_mark_media_note(post_with_context: PostWithContext, tags: list) -> b
     if not post_with_context.post.media:
         return False
     return any(t == MisleadingTag.manipulated_media for t in tags)
+
+
+def _resolve_note_tags(response: dict, post_with_context) -> list:
+    """按媒体成因收敛标签数。
+
+    2026-12-14 审计 63 条已提交 note：模型从未主动选过 manipulated_media（0/63），
+    媒体通道（CRH 23.95%，n=1745）因此一次都没触发。改为由 media_manipulated 显式
+    判定，并在命中时强制收敛为单标签——媒体 note 的 CRH 随标签数单调下降：
+    1 标签 23.95% / 2 标签 21.90% / 3-5 标签 20.4% / 6+ 标签 15.49%。
+    """
+    tags = [MisleadingTag(t) for t in response["misleading_tags"]]
+    if response.get("media_manipulated") and post_with_context.post.media:
+        return [MisleadingTag.manipulated_media]
+    return tags
 
 
 def _signal_context(post_with_context: PostWithContext, limit: int = 3) -> tuple:
@@ -277,6 +299,15 @@ score bucket — follow them unless they break a rule above):
 - MEDIA FIRST: if the post has an image or video, prefer class (A) — checking whether that
   media is real, AI-generated, recycled, or from a different event. Media-check notes scored
   the highest of any class in our data. Fall back to (B)/(C)/(D) only if the media is genuine.
+- MEDIA WITHOUT VISION: you cannot see the image itself, and "I cannot view the image" is NOT
+  an acceptable reason to refuse. The post's own text almost always asserts what the media
+  shows ("this video shows X", "look at these crowds"). Verify that assertion in text: search
+  the claimed event plus "video"/"image", look for the same footage attributed to an earlier
+  date, a different location, a different person, or debunked by a fact-checker. If you find it,
+  write the note. Only refuse if repeated text searches leave the media's origin entirely
+  unresolved — and say so rather than guessing.
+  Set media_manipulated=true in that case: the note will be filed as a single-tag media note,
+  which historically is the highest-yield category we have (23.95% helpful, n=1745).
 - TWO SOURCES: cite at least TWO independent, opened sources whenever the claim allows it.
   Two-source notes scored far above single-source notes in our data.
 - ANCHOR TIME: when it matters, state the date/year explicitly ("the footage is from 2024, not
@@ -460,7 +491,7 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
                     note_text = rtext
             except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
                 pass
-    note_tags = [MisleadingTag(t) for t in response["misleading_tags"]]
+    note_tags = _resolve_note_tags(response, post_with_context)
     return NoteResult(
         post=post_with_context,
         note=ProposedMisleadingNote(
