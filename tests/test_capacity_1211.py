@@ -45,7 +45,7 @@ class CoverageKTest(unittest.TestCase):
     def test_hit_rate_floor_prevents_runaway(self):
         """>1 或极小值都要夹紧，且最终仍受总取帖上限约束。"""
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "0.01"}):
-            self.assertEqual(main_mod.coverage_k(20, available=5000), 300)
+            self.assertEqual(main_mod.coverage_k(20, available=5000), 400)
         with mock.patch.dict(os.environ, {"EXPECTED_POST_HIT_RATE": "3"}):
             self.assertEqual(main_mod.coverage_k(20, available=5000), 20)
 

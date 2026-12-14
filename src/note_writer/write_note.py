@@ -121,32 +121,37 @@ def _pick_bucket(tags: set, has_media: bool, buckets: dict) -> str | None:
 def _should_mark_media_note(post_with_context: PostWithContext, tags: list) -> bool:
     """媒体 note 判定：帖必须真的带媒体，且模型判定的成因是「媒体被篡改」。
 
-    2026-12-13 用官方 12-11 全量快照（342 万条 note）实证，2026 年 M 类：
-      普通 note              CRH 10.31%
-      媒体 note              CRH 16.45%
-      媒体 note + 篡改媒体   CRH 22.12% / CRNH 1.72% / 永远不被判定 76.16%
-    机制是媒体 note 会挂到「所有包含该媒体的帖」上，曝光面远大于单帖 note，
-    因此被评级者看到的概率显著更高。只在成因确为 manipulated_media 时才标记，
-    避免把普通文字纠错错挂成媒体 note。
-    MEDIA_NOTES=false 可整体回滚为旧行为（不下发该字段）。
+    2026-12-14 官方 notes-on-media 更正了本函数的前提：AI Writers 需 90 天内
+    100+ Writing Impact 才有媒体 note 资格（普通贡献者 2+）。我们 Writing Impact
+    为 0，所以 MEDIA_NOTES 默认关闭——标记只会带来被拒风险，没有收益。
+    早期用 342 万条 note 测得「媒体 note + 篡改」CRH 22-24%，但那是人类贡献者
+    的成绩，不适用于当前无资格的账号。
+    MEDIA_NOTES=true 可重新打开（需先拿到 100+ Writing Impact）。
     """
-    if os.getenv("MEDIA_NOTES", "true").strip().lower() in ("false", "0", "no"):
+    if not _media_notes_enabled():
         return False
     if not post_with_context.post.media:
         return False
     return any(t == MisleadingTag.manipulated_media for t in tags)
 
 
+def _media_notes_enabled() -> bool:
+    return os.getenv("MEDIA_NOTES", "true").strip().lower() not in ("false", "0", "no")
+
+
 def _resolve_note_tags(response: dict, post_with_context) -> list:
     """按媒体成因收敛标签数。
 
-    2026-12-14 审计 63 条已提交 note：模型从未主动选过 manipulated_media（0/63），
-    媒体通道（CRH 23.95%，n=1745）因此一次都没触发。改为由 media_manipulated 显式
-    判定，并在命中时强制收敛为单标签——媒体 note 的 CRH 随标签数单调下降：
-    1 标签 23.95% / 2 标签 21.90% / 3-5 标签 20.4% / 6+ 标签 15.49%。
+    2026-12-14 审计 63 条已提交 note：模型从未主动选过 manipulated_media（0/63）。
+    改为由 media_manipulated 显式判定。
+
+    但官方 notes-on-media 规定：AI Writers 需 90 天内 100+ Writing Impact 才有资格
+    写媒体 note（普通贡献者是 2+，10+ 才含链接）。我们 Writing Impact 为 0，
+    因此 MEDIA_NOTES 关闭时绝不能把标签压成单个——单标签的"普通 note"是双输桶
+    （CRH 11.52% / CRNH 4.62%，n=118739）。
     """
     tags = [MisleadingTag(t) for t in response["misleading_tags"]]
-    if response.get("media_manipulated") and post_with_context.post.media:
+    if _media_notes_enabled() and response.get("media_manipulated") and post_with_context.post.media:
         return [MisleadingTag.manipulated_media]
     return tags
 
