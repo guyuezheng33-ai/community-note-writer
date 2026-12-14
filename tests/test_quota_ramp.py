@@ -95,11 +95,11 @@ def test_first_day_reaching_finds_first_hit():
     assert quota_ramp.first_day_reaching(caps, 15) == TODAY + timedelta(days=3)
 
 
-def test_ramp_note_mentions_a_date_and_the_15_per_day_target():
+def test_ramp_note_mentions_a_date_and_the_5_per_day_target():
     s = _state({"2026-12-12": [f"l{i}" for i in range(5)]})
     note = quota_ramp.ramp_note(s, TODAY)
     assert "cap ramp:" in note
-    assert "15/day" in note
+    assert "5/day" in note
     assert "2026-" in note
 
 

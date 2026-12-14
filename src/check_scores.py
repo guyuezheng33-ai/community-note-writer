@@ -75,8 +75,11 @@ def summarize(notes: list[dict]) -> str:
         f"implied base {base}/day ({'T<20 tier' if total < 20 else 'HR tier'})",
     ]
     if base < quota_ramp.WEEKLY_TARGET_PER_DAY:
+        # 2026-12-11 起官方周线 100 -> 35（=5/天），文案必须跟着走，
+        # 否则每天的巡检报告会拿 100 当目标去吓自己（曾经就是这样）。
         parts.append(f"WARNING base {base} < {quota_ramp.WEEKLY_TARGET_PER_DAY}/day: "
-                     "100/week is out of reach until hit rate improves")
+                     f"{quota_ramp.WEEKLY_TARGET_PER_DAY * 7}/week is out of reach "
+                     "until hit rate improves")
     return "  ".join(parts)
 
 
