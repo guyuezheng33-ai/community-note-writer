@@ -1,10 +1,14 @@
-"""媒体成因 → 单标签强制收敛的回归测试。
+"""媒体成因 → 标签收敛的回归测试。
 
-背景（2026-12-14 审计）：63 条已提交 note 中 is_media_note 全为 False，模型从未主动
-选过 manipulated_media。媒体 note 是历史 CRH 最高的类别（单标签 23.95%，n=1745），
-因此改为由 media_manipulated 布尔字段显式判定，并在命中时强制收敛为单标签。
+背景：
+- 2026-12-14 审计 63 条已提交 note，模型从未主动选过 manipulated_media（0/63）。
+- 但官方 notes-on-media 规定 AI Writers 需 90 天内 100+ Writing Impact 才有媒体
+  note 资格，我们为 0，故 MEDIA_NOTES 默认关闭。
+- 关闭时绝不能把标签压成单个：单标签"普通 note"双输（CRH 11.52% / CRNH 4.62%）。
 """
 from types import SimpleNamespace
+
+import pytest
 
 from data_models import MisleadingTag
 from note_writer.write_note import _resolve_note_tags
@@ -15,35 +19,43 @@ def _post(has_media: bool):
     return SimpleNamespace(post=SimpleNamespace(media=media))
 
 
-def test_media_manipulated_forces_single_manipulated_media_tag():
-    response = {
-        "misleading_tags": ["factual_error", "outdated_information"],
-        "media_manipulated": True,
-    }
-    tags = _resolve_note_tags(response, _post(has_media=True))
-    assert tags == [MisleadingTag.manipulated_media]
+@pytest.fixture
+def media_notes_on(monkeypatch):
+    monkeypatch.setenv("MEDIA_NOTES", "true")
 
 
-def test_media_manipulated_ignored_when_post_has_no_media():
-    """帖子上没有媒体却判成媒体成因，视为误判，保留模型原标签。"""
-    response = {
-        "misleading_tags": ["factual_error", "outdated_information"],
-        "media_manipulated": True,
-    }
-    tags = _resolve_note_tags(response, _post(has_media=False))
+@pytest.fixture
+def media_notes_off(monkeypatch):
+    monkeypatch.setenv("MEDIA_NOTES", "false")
+
+
+def test_forces_single_tag_when_enabled(media_notes_on):
+    response = {"misleading_tags": ["factual_error", "outdated_information"],
+                "media_manipulated": True}
+    assert _resolve_note_tags(response, _post(True)) == [MisleadingTag.manipulated_media]
+
+
+def test_does_not_collapse_tags_when_disabled(media_notes_off):
+    """无媒体 note 资格时，单标签会落进 CRNH 4.62% 的最差桶，必须保留多标签。"""
+    response = {"misleading_tags": ["factual_error", "outdated_information"],
+                "media_manipulated": True}
+    tags = _resolve_note_tags(response, _post(True))
     assert tags == [MisleadingTag.factual_error, MisleadingTag.outdated_information]
 
 
-def test_genuine_media_keeps_multi_tag_for_non_media_error():
-    """媒体是真的、错误在文字上 → 属于普通 note，必须 2-5 标签，不能压成单标签。"""
+def test_ignored_when_post_has_no_media(media_notes_on):
     response = {"misleading_tags": ["factual_error", "outdated_information"],
-                "media_manipulated": False}
-    tags = _resolve_note_tags(response, _post(has_media=True))
+                "media_manipulated": True}
+    tags = _resolve_note_tags(response, _post(False))
     assert len(tags) == 2
 
 
-def test_missing_field_does_not_crash():
-    """旧缓存或 mock 可能没有 media_manipulated 字段。"""
+def test_genuine_media_keeps_multi_tag(media_notes_on):
+    response = {"misleading_tags": ["factual_error", "outdated_information"],
+                "media_manipulated": False}
+    assert len(_resolve_note_tags(response, _post(True))) == 2
+
+
+def test_missing_field_does_not_crash(media_notes_on):
     response = {"misleading_tags": ["factual_error"]}
-    tags = _resolve_note_tags(response, _post(has_media=True))
-    assert tags == [MisleadingTag.factual_error]
+    assert _resolve_note_tags(response, _post(True)) == [MisleadingTag.factual_error]

@@ -81,7 +81,7 @@ FEED_API_MAX = 100
 # meta.next_token 之后，官方每日约 200 条的 feed 其实可以全量翻完；旧代码把
 # fetch_n 也夹在 100，等于每天有一半候选从未进入过滤漏斗（实测 24h 窗口下
 # 100 条只剩 2 条可写，200 条剩 5 条）。这里单独给一个总上限。
-FEED_TOTAL_MAX = 300
+FEED_TOTAL_MAX = 400
 
 
 def feed_target(cap: int | None = None, expected_yield: float | None = None) -> int:
