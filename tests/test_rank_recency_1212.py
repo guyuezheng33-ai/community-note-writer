@@ -1,8 +1,12 @@
-"""选帖排序：主序仍是 note-request 数，同分时新帖优先（2026-12-12）。
+"""选帖排序：媒体 > 曝光档 > 新鲜度 > note-request 数（2026-12-14 改）。
 
-背景：官方 tips 指出 note 的评分窗口集中在发帖后 24h 内，越早发布吃到的曝光
-越多。原实现 sorted(key=selection_score) 在大量同分帖（多为 1 个请求）之间
-没有次序，实测会先处理到较旧的帖。
+背景演进：
+  - 2026-12-12：官方 tips 指出评分窗口集中在发帖后 24h 内，原 sorted(score) 在大量
+    同分帖之间没有次序，会先处理到较旧的帖，故引入新鲜度作次级键。
+  - 2026-12-14：40 条真实 feed 实测显示 note_request 数与"是否值得写 note"无关
+    （n_sugg=0 的帖有 8 条可写，n_sugg 高的反而全是娱乐八卦），按 n_sugg 降序会先
+    撞进写不出 note 的帖。故 media 仍第一、曝光升为第二、新鲜度第三，
+    request 数降为最后的 tie-break。
 """
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-from data_models import Post
+from data_models import Media, Post
 from main import _rank_posts, selection_score
 
 
@@ -20,15 +24,21 @@ class FakeCtx:
         self.note_request_suggestions = sugg
 
 
-def _ctx(minutes_ago: int, n_sugg: int):
+def _ctx(minutes_ago: int, n_sugg: int, media=None):
     post = Post(
-        post_id=str(minutes_ago),
+        post_id=f"{minutes_ago}-{n_sugg}",
         author_id="a",
         text="t",
         created_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
-        media=[],
+        media=media if media is not None else [],
     )
     return FakeCtx(post, [{"u": i} for i in range(n_sugg)])
+
+
+def _with_photo(ctx):
+    """把帖标成带媒体（Media 是 pydantic 模型，需给齐必填字段）。"""
+    ctx.post.media = [Media(media_key="k", media_type="photo")]
+    return ctx
 
 
 class RankRecencyTest(unittest.TestCase):
@@ -39,12 +49,29 @@ class RankRecencyTest(unittest.TestCase):
         self.assertIs(ordered[0], new)
         self.assertIs(ordered[1], old)
 
-    def test_score_still_dominates_recency(self):
+    def test_recency_beats_score(self):
+        # 2026-12-14 新契约：新鲜度压过 request 数（评分窗口只有 24h）
         high_old = _ctx(700, 3)
         low_new = _ctx(5, 1)
         ordered = _rank_posts([low_new, high_old])
-        self.assertIs(ordered[0], high_old)
+        self.assertIs(ordered[0], low_new)
         self.assertGreater(selection_score(high_old), selection_score(low_new))
+
+    def test_score_still_breaks_ties(self):
+        # request 数仍作最后 tie-break：媒体/曝光/新鲜度全同时，sugg 多的优先
+        base = _ctx(60, 1)
+        more = _ctx(60, 4)
+        more.post.post_id = "more"
+        base.post.post_id = "base"
+        ordered = _rank_posts([base, more])
+        self.assertIs(ordered[0], more)
+
+    def test_media_outranks_everything(self):
+        old_low = _with_photo(_ctx(700, 0))
+        new_high = _ctx(5, 5)
+        new_high.post.engagement = {"impression_count": 5000000}
+        ordered = _rank_posts([new_high, old_low])
+        self.assertIs(ordered[0], old_low)
 
     def test_missing_created_at_does_not_crash(self):
         # created_at 在 Post 里是必填，这里是防御性分支：外部传入 duck-typed 对象。
