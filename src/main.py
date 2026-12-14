@@ -652,9 +652,21 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
         return ("blocked" if reason != "run_note_cap" else "run_cap", reason)
 
     try:
-        response = submit_note(note=note, test_mode=test_mode, verbose_if_failed=False)
-        # xurl 退出码 0 但响应体无 data.id（错误 JSON）也判为拒绝，原文保留。
-        note_id = submit_guard.note_id_or_raise(response)
+        try:
+            response = submit_note(note=note, test_mode=test_mode, verbose_if_failed=False)
+            note_id = submit_guard.note_id_or_raise(response)
+        except Exception as media_exc:
+            # 媒体 note 降级重试（2026-12-14）：is_media_note 通道历史 CRH 22.12%
+            # （普通 note 10.31%，342 万条全量实测；见 _should_mark_media_note 注释），
+            # 但服务端对媒体 note 偶发 403/400。首次失败且本条确实置了该标记时，
+            # 去掉标记重试一次，仍失败才按拒绝记账——避免整条已合格的 note 白丢。
+            if getattr(note, "is_media_note", False) is not True:
+                raise
+            _log(ctx, "submit", post_id, decision="media_downgrade",
+                 reason=str(media_exc)[:220])
+            note.is_media_note = False
+            response = submit_note(note=note, test_mode=test_mode, verbose_if_failed=False)
+            note_id = submit_guard.note_id_or_raise(response)
     except Exception as exc:  # noqa: BLE001 - 任何提交失败都按"服务端拒绝"记账，绝不记成成功
         detail = _xurl_error_details(exc) if not isinstance(exc, submit_guard.SubmitRejected) \
             else exc.detail

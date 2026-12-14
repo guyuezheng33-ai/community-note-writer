@@ -283,6 +283,12 @@ score bucket — follow them unless they break a rule above):
   this week"). Time-anchored notes scored higher.
 - USE THE ROOM: do not stop at a bare one-liner if you can add one more verified, relevant fact
   within 280 chars. Notes over ~200 characters scored higher than very short ones.
+- TAG BREADTH: give 2-4 misleading_tags, not one, whenever the error genuinely has more than
+  one aspect (e.g. a recycled image that is also presented as current = manipulated_media +
+  outdated_information). Measured on 509,508 historical notes: notes with a single tag were
+  rated NOT HELPFUL 4.5% of the time, versus 1.1-1.6% for notes with 3-4 tags, while helpful
+  rates also rose (11.8% -> 12.5%). Every tag must describe a real aspect of THIS post's error;
+  do not pad with tags that do not apply.
 
 OFFICIAL QUALITY BAR (from Community Notes guidance):
 - Helpful notes: {_OFFICIAL_HELPFUL}
