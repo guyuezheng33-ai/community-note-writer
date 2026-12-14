@@ -25,7 +25,8 @@ class TestMainSummary(unittest.TestCase):
     def test_full_run_prints_guard_and_done(self):
         with tempfile.TemporaryDirectory() as tmp:
             sp, lp = os.path.join(tmp, "state.json"), os.path.join(tmp, "e.jsonl")
-            note = mock.Mock(note_text="X is not Y; it is Z. https://www.reuters.com/a", post_id="p1")
+            note = mock.Mock(note_text="X is not Y; it is Z. https://www.reuters.com/a", post_id="p1",
+                             is_media_note=False)
             submits = [{"data": {"id": "n1"}},
                        main_mod.subprocess.CalledProcessError(
                            1, ["xurl"], output='{"title":"Too Many Requests","status":429}', stderr="")]
