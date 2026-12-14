@@ -283,12 +283,29 @@ score bucket — follow them unless they break a rule above):
   this week"). Time-anchored notes scored higher.
 - USE THE ROOM: do not stop at a bare one-liner if you can add one more verified, relevant fact
   within 280 chars. Notes over ~200 characters scored higher than very short ones.
-- TAG BREADTH: give 2-4 misleading_tags, not one, whenever the error genuinely has more than
-  one aspect (e.g. a recycled image that is also presented as current = manipulated_media +
-  outdated_information). Measured on 509,508 historical notes: notes with a single tag were
-  rated NOT HELPFUL 4.5% of the time, versus 1.1-1.6% for notes with 3-4 tags, while helpful
-  rates also rose (11.8% -> 12.5%). Every tag must describe a real aspect of THIS post's error;
-  do not pad with tags that do not apply.
+- TAG COUNT depends on whether the note is a media note. Measured on 509,508 historical notes
+  over 180 days, the two rules point in opposite directions, so follow the branch that applies:
+  * If the post's media is itself the problem (manipulated, AI-generated, or recycled imagery,
+    i.e. your tags include manipulated_media): give EXACTLY ONE tag. Single-tag media notes
+    reached 23.95% helpful (n=1745) and fell monotonically as tags were added -- 21.90% at two,
+    20.5% at three, 15.49% at six or more. Extra tags dilute the one claim the raters must agree on.
+  * Otherwise: give 2-5 tags describing the real aspects of the error. Single-tag non-media notes
+    were rated NOT HELPFUL 4.62% of the time versus 1.0-2.4% for 2-5 tags, and their helpful rate
+    was also the lowest (11.52% vs 12.4%). Never submit a single-tag note on a non-media error.
+  Every tag must describe a real aspect of THIS post's error; do not pad with tags that do not apply.
+
+CONSENSUS RULE (official mechanic, read before anything below):
+Community Notes only shows a note when contributors from DIFFERENT POINTS OF VIEW rate it
+helpful. A note on a partisan value dispute therefore cannot succeed no matter how accurate it
+is: the other side rates it Not Helpful, and notes that repeatedly reach Not Helpful can get the
+author's writing ability temporarily locked. Statuses also lock after two weeks, so a note must
+win ratings fast or it is wasted.
+- Only write on factual errors that people across the spectrum agree are errors: recycled or
+  AI-generated media, scams and fraud, disaster or health rumors, fake deaths, mislabeled old
+  footage, wrong numbers, misattributed quotes.
+- If the post's core claim is a values/partisan dispute (which policy is right, which side is
+  worse, whether a group deserves criticism), set decision to "{NO_NOTE_NEEDED}" even if some
+  factual detail in it is off. Losing one candidate is far cheaper than a Not Helpful rating.
 
 OFFICIAL QUALITY BAR (from Community Notes guidance):
 - Helpful notes: {_OFFICIAL_HELPFUL}
