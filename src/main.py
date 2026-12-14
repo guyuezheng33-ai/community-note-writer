@@ -263,15 +263,23 @@ def _has_media(p: PostWithContext) -> int:
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序：带媒体 > note-request 数 > 曝光档 > 新鲜度。
+    """主序：带媒体 > 曝光档 > 新鲜度 > note-request 数。
 
-    2026-12-14 调整：媒体帖优先（manipulated_media 类历史 100% High）。其后仍是
-    request 数（bucket0 10% → bucket4 30%）、曝光（能否攒够评分）、新鲜度（剩余曝光时间）。
+    2026-12-14 调整（实测驱动，n=40 真实 feed）：
+      - 带媒体仍排第一（manipulated_media 类历史 100% High / 14.09% CRH，CRNH 仅 0.8%）；
+      - 曝光档提到 request 数之前：note 要有约 10 个评分才可能 CRH，而 54% 的 note
+        拿不到 10 个评分，曝光是拿到评分的必要条件；
+      - 新鲜度提前：评分窗口集中在发帖后 24h 内；
+      - **note-request 数降为最后的 tie-break**：今日实测 40 条真实 feed，
+        n_sugg=0 的帖有 8 条可写、n_sugg 高的反而全是娱乐八卦（Huda / Pawn Stars /
+        Kai Cenat），按 n_sugg 降序会系统性把人先送进写不出 note 的帖。
+        旧 holdout 的 2.177 lift 测的是"帖最终有 CRH"（别人写的），且新 feed 无法复测，
+        与"我们写能 CRH"不是同一目标函数，故不再作主序。
     四者都不改 gate 判据，只决定处理顺序。
     """
     return sorted(
         posts,
-        key=lambda p: (_has_media(p), selection_score(p), _reach_bucket(p), _recency_ts(p)),
+        key=lambda p: (_has_media(p), _reach_bucket(p), _recency_ts(p), selection_score(p)),
         reverse=True,
     )
 
@@ -865,6 +873,19 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         if not posts:
             posts = pre_request
             print(f"Note-request filter fallback: restored {len(posts)} posts")
+    # 帖级可写性预筛（2026-12-14）：实测 40 条真实 feed 只有 27.5% 值得写，
+    # 且 note_request 数与可写性无关——按 n_sugg 排会先撞娱乐八卦，模型只能写
+    # 细节考据。这里用一次批量 LLM 调用判定，只留可写帖并按其类型优先级排序。
+    # 只改处理顺序，不改 gate/阈值/ClaimOpinion 口径；异常一律 fail-open。
+    from note_writer import prefilter as _prefilter
+
+    if _prefilter.enabled() and posts and not os.getenv("PYTEST_CURRENT_TEST"):
+        _before_pf = len(posts)
+        posts = _prefilter.apply(
+            posts,
+            log=lambda ev, **kw: _log(ctx, "prefilter", "-", decision=ev, **kw),
+        )
+        print(f"Prefilter: {_before_pf} -> {len(posts)} posts after writeability screen")
     if not posts:
         print("No posts left after age/language/note-request/reach filters; nothing to do.")
         _log(ctx, "run", "-", decision="filters_empty", posts_fetched=before, **fstats)
