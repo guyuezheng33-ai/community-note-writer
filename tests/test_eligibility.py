@@ -56,13 +56,19 @@ class EightWeekSimulation(unittest.TestCase):
         self.assertEqual(el.weeks_met(st, now), 8)
         self.assertTrue(el.eligibility_possible(st, now))
 
-    def test_admission_cap_10_never_meets_weekly_line(self):
+    def test_admission_cap_10_meets_weekly_line(self):
+        # 2026-12-11 起周线 100 -> 35：每天 10 条 = 70/周，足以达标。
         st = state_with_daily(10, el.SCORING_START, 56)
+        now = datetime(2027, 2, 5, tzinfo=UTC)
+        self.assertEqual(el.weeks_met(st, now), 8)
+        self.assertTrue(el.eligibility_possible(st, now))
+
+    def test_cap_4_below_weekly_line(self):
+        # cap=4 时 4*7=28 < 35，物理上凑不满，必须被识别为不可达。
+        st = state_with_daily(4, el.SCORING_START, 56)
         now = datetime(2027, 2, 5, tzinfo=UTC)
         self.assertEqual(el.weeks_met(st, now), 0)
         self.assertFalse(el.eligibility_possible(st, now))
-        line = el.format_line(st, now, cap=10)
-        self.assertIn("unreachable", line)
 
     def test_six_of_eight_is_enough(self):
         st = QuotaState()
@@ -113,36 +119,31 @@ class Alerts(unittest.TestCase):
         now = datetime(2026, 12, 21, tzinfo=UTC)  # 周 2 第 3 天
         line = el.format_line(st, now, cap=20)
         self.assertIn("week 2/8", line)
-        self.assertIn("60/100", line)
-        self.assertIn("met 1/8", line)
+        self.assertIn("60/35", line)
+        self.assertIn("met 2/8", line)
 
     def test_format_line_week_headroom_cap15(self):
         line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=15)
-        self.assertIn("week_headroom=+5", line)  # 15*7-100
+        self.assertIn("week_headroom=+70", line)  # 15*7-35
 
     def test_format_line_no_headroom_below_line(self):
-        line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=10)
-        self.assertNotIn("week_headroom", line)  # 负余量由 cap*7<100 预警覆盖
-        self.assertIn("< 100", line)
+        line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=4)
+        self.assertNotIn("week_headroom", line)  # 负余量由 cap*7<35 预警覆盖
+        self.assertIn("< 35", line)
 
     def test_format_line_no_headroom_off_period(self):
         line = el.format_line(QuotaState(), date(2026, 11, 28), cap=15)
         self.assertNotIn("week_headroom", line)  # 计分期外不显示，避免误导
 
-    def test_format_line_server_cap_is_binding(self):
-        # 2026-12-12 实测：本地 cap=10，但 X 服务端第 6 条 403 收紧到 5。
+    def test_server_cap_5_exactly_meets_weekly_line(self):
+        # 2026-12-12 实测：服务端第 6 条 403，cap 收紧到 5。
+        # 2026-12-11 起周线 35：5/天 x7 = 35 恰好等于周线 → 余量 0，但不再报不可达。
+        # 含义：每天都写满 5 条，一天都不能少。
         st = QuotaState()
         st.day_caps["2026-12-12"] = 5
         line = el.format_line(st, datetime(2026, 12, 12, tzinfo=UTC), cap=10)
-        self.assertIn("server cap 5/day x7=35 < 100/week", line)
-        self.assertIn("X API 403", line)
-        # 5/天 是公式下限，不是可以找 organizer 提额的设置项（2026-12-12 实测）
-        self.assertIn("FORMULA floor", line)
-        self.assertIn("cap ramp:", line)
-        # 物理上凑不满的周报 CAPPED，不要误报成"执行力不足"
-        self.assertIn("pace=CAPPED", line)
-        self.assertNotIn("pace=BEHIND", line)
-        # 不应再给出"上调本地 DAILY_NOTE_CAP"这种无效建议
+        self.assertIn("week_headroom=+0", line)
+        self.assertNotIn("35/week", line)
         self.assertNotIn("raise DAILY_NOTE_CAP after admission", line)
 
     def test_format_line_new_day_without_server_cap_uses_local(self):
@@ -150,7 +151,7 @@ class Alerts(unittest.TestCase):
         st = QuotaState()
         st.day_caps["2026-12-12"] = 5  # 旧的一天，不是今天
         line = el.format_line(st, datetime(2026, 12, 13, tzinfo=UTC), cap=10)
-        self.assertIn("cap 10/day x7=70 < 100/week", line)
+        self.assertIn("week_headroom=+35", line)  # 10*7-35
         self.assertNotIn("server cap", line)
 
 
