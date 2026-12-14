@@ -70,9 +70,29 @@ class RankRecencyTest(unittest.TestCase):
         ordered = _rank_posts([base, more])
         self.assertIs(ordered[0], more)
 
-    def test_velocity_outranks_media_and_reach(self):
-        # 2026-12-14 二改：带媒体不再优先（我们无媒体 note 资格），
-        # 正在传播的高增速帖排最前。
+    def test_request_bucket_dominates_reach(self):
+        # 2026-12-14 四改契约：request>=2 的帖先处理，即使曝光低一个数量级。
+        # 依据：calibration 里 request 2 条的先验 19.7%、4 条 30.4%，而 0/1 只有约 10%。
+        rich_request_small = _ctx(60, 3)
+        rich_request_small.post.engagement = {"impression_count": 100000}
+        huge_reach_no_request = _ctx(60, 0)
+        huge_reach_no_request.post.engagement = {"impression_count": 10000000}
+        ordered = _rank_posts([huge_reach_no_request, rich_request_small])
+        self.assertIs(ordered[0], rich_request_small)
+
+    def test_reach_outranks_velocity(self):
+        # 2026-12-14 四改核心契约：绝对曝光压过增速。
+        # 依据：全库 85% 的 note 从不被判定，判定率取决于有多少人真正看到；
+        # 老帖增速低但曝光高，仍会持续被评分者看到。
+        old_but_huge = _ctx(1800, 1)   # 30h，增速低
+        old_but_huge.post.engagement = {"impression_count": 5000000}
+        fresh_but_small = _ctx(120, 1)  # 2h，增速高
+        fresh_but_small.post.engagement = {"impression_count": 200000}
+        ordered = _rank_posts([fresh_but_small, old_but_huge])
+        self.assertIs(ordered[0], old_but_huge)
+
+    def test_media_no_longer_wins(self):
+        # 2026-12-14 二改：带媒体不再优先（我们无媒体 note 资格）。
         old_low = _with_photo(_ctx(700, 0))
         new_high = _ctx(5, 5)
         new_high.post.engagement = {"impression_count": 5000000}

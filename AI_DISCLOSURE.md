@@ -78,7 +78,7 @@
    可用 `write_run_report` 渲染为可核报告。
 6. Admission 飞轮（2026-11-28 新增）：`src/check_flywheel.py` 从真实 test-mode evaluator
    回执（`GET /2/notes/search/notes_written`）算代理质量率，给 `DAILY_NOTE_CAP` 建议
-   （无回执 HOLD、低质量 LOWER、高质量且样本足才 RAISE 到 ≥15/day、封顶 65）。
+   （无回执 HOLD、低质量 LOWER、高质量且样本足才 RAISE 到 ≥5/day（周线 35/7）、封顶 65）。
    **输出仅为建议，永不自动改 cap**；阈值是产品规则（HIGH≥0.6 且 n≥30），不是官方公开值。
 
 ## 3. 数据来源
