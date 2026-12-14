@@ -22,7 +22,7 @@ def test_small_sample_uses_t_tier_base():
     line = summarize(notes)
     assert "T<20 tier" in line
     assert "10/day" in line
-    assert "WARNING" in line  # 10 < 15/天 -> 100/周 不可达
+    assert "WARNING" not in line  # 10 >= 35/7=5，已完成日速，不该再报不可达
 
 
 def test_no_notes_does_not_crash():
