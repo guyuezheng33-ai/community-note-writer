@@ -60,10 +60,18 @@ def summarize(notes: list[dict]) -> str:
     other = total - crh - crnh - pending
     hr = (crh - crnh) / total if total else 0.0
     base = quota_ramp.base_for(hr, total)
+    # 双口径：保守口径用 /total（上面 hr）；官方 14d HR 会剔除"评分<10 且未定性"的
+    # 年轻 pending，故其值介于保守口径与"仅已定性"之间。这里给出"仅已定性"上界
+    # (CRH-CRNH)/(CRH+CRNH)，明确标注为上界而非官方精确值（精确值需逐条评分数，
+    # notes_written 端点不返回）。用于判断"离解锁还有多远"的乐观参照。
+    decided = crh + crnh
+    hr_decided = (crh - crnh) / decided if decided else 0.0
     parts = [
         f"{total} notes | CRH {crh} · CRNH {crnh} · pending {pending}"
         + (f" · other {other}" if other else ""),
         f"hit rate {hr:+.1%} = (CRH-CRNH)/total",
+        f"decided-only HR {hr_decided:+.1%} (official-style upper bound, excludes pending)"
+        if decided else "decided-only HR n/a (no decided notes)",
         f"implied base {base}/day ({'T<20 tier' if total < 20 else 'HR tier'})",
     ]
     if base < quota_ramp.WEEKLY_TARGET_PER_DAY:
