@@ -272,6 +272,18 @@ WRITING RULES:
 - Prefer primary sources and sources trusted by people across the political spectrum.
 - No opinion, speculation, or moralizing. Just the verifiable correction and its source.
 
+EFFECTIVENESS RULES (measured on 114 of our own notes by evaluator score; each raises the
+score bucket — follow them unless they break a rule above):
+- MEDIA FIRST: if the post has an image or video, prefer class (A) — checking whether that
+  media is real, AI-generated, recycled, or from a different event. Media-check notes scored
+  the highest of any class in our data. Fall back to (B)/(C)/(D) only if the media is genuine.
+- TWO SOURCES: cite at least TWO independent, opened sources whenever the claim allows it.
+  Two-source notes scored far above single-source notes in our data.
+- ANCHOR TIME: when it matters, state the date/year explicitly ("the footage is from 2024, not
+  this week"). Time-anchored notes scored higher.
+- USE THE ROOM: do not stop at a bare one-liner if you can add one more verified, relevant fact
+  within 280 chars. Notes over ~200 characters scored higher than very short ones.
+
 OFFICIAL QUALITY BAR (from Community Notes guidance):
 - Helpful notes: {_OFFICIAL_HELPFUL}
 - Avoid every unhelpful trait: {_OFFICIAL_UNHELPFUL}
