@@ -252,16 +252,26 @@ def _reach_bucket(p: PostWithContext) -> int:
     return int(math.log10(v) * 10)
 
 
-def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序 note-request 数；同分先看曝光档，再看新鲜度。
+def _has_media(p: PostWithContext) -> int:
+    """帖是否带图片/视频（0/1，仅用于排序）。
 
-    2026-12-12：request 数决定 CRH 先验（bucket0 10% → bucket4 30%），曝光决定
-    这条 note 能不能攒够 10 个评分，新鲜度决定还剩多少曝光时间。三者都不改
-    gate 判据，只决定处理顺序。
+    2026-12-14：114 条自有 test 样本里 manipulated_media 类 5/5 全 High，
+    是命中率最高的一类。feed 实测 65% 的帖带媒体、EN+媒体+曝光≥50k 有 115 条，
+    供给远大于每日配额，所以把"带媒体"提到排序最前不牺牲吞吐。
+    """
+    return 1 if getattr(p.post, "media", None) else 0
+
+
+def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
+    """主序：带媒体 > note-request 数 > 曝光档 > 新鲜度。
+
+    2026-12-14 调整：媒体帖优先（manipulated_media 类历史 100% High）。其后仍是
+    request 数（bucket0 10% → bucket4 30%）、曝光（能否攒够评分）、新鲜度（剩余曝光时间）。
+    四者都不改 gate 判据，只决定处理顺序。
     """
     return sorted(
         posts,
-        key=lambda p: (selection_score(p), _reach_bucket(p), _recency_ts(p)),
+        key=lambda p: (_has_media(p), selection_score(p), _reach_bucket(p), _recency_ts(p)),
         reverse=True,
     )
 
