@@ -70,9 +70,26 @@ def run_xurl(
     last_exc: subprocess.CalledProcessError | None = None
     for attempt in range(attempts):
         try:
+            # 2026-12-14 事故根因修复：Windows GBK locale 下 text=True 用 locale 解码
+            # xurl 的 UTF-8 输出，遇 0xa2 等字节抛 UnicodeDecodeError → stdout=None →
+            # json.loads(None) 崩溃 → 整批 0 提交。显式 encoding="utf-8", errors="replace"
+            # 保证永远拿到字符串；再对空 stdout / 非 JSON 显式转 CalledProcessError，
+            # 交给上层既有重试/退避与"失败即报错"语义，绝不静默成功。
             completed = subprocess.run(resolved, check=True, text=True, capture_output=True,
-                                       timeout=_xurl_timeout())
-            return json.loads(completed.stdout)
+                                       timeout=_xurl_timeout(), encoding="utf-8", errors="replace")
+            stdout = completed.stdout
+            if not stdout or not stdout.strip():
+                raise subprocess.CalledProcessError(
+                    returncode=-10, cmd=resolved, output="",
+                    stderr="xurl 返回空 stdout（无输出/解码失败），按失败处理",
+                )
+            try:
+                return json.loads(stdout)
+            except json.JSONDecodeError as exc:
+                raise subprocess.CalledProcessError(
+                    returncode=-11, cmd=resolved, output=stdout[:2000],
+                    stderr=f"xurl stdout 非合法 JSON：{exc}",
+                ) from exc
         except subprocess.TimeoutExpired as exc:
             # 转成 CalledProcessError：上层既有的重试/退避与"失败即报错"语义保持不变。
             last_exc = subprocess.CalledProcessError(
