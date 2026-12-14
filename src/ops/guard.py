@@ -122,7 +122,7 @@ def alert_lines(state: quota.QuotaState, events: list[dict], today: date | None 
     if test_mode and today >= eligibility.SCORING_START and \
             today <= eligibility.SCORING_START + timedelta(days=7 * eligibility.SCORING_WEEKS - 1):
         lines.append("ALERT TEST_MODE_IN_SCORING_PERIOD: TEST_MODE=true during 2026-12-12..2027-02-05; "
-                     "these notes do NOT count for CRH or the 100/week line. See RUNBOOK 5 (12-12 card).")
+                     "these notes do NOT count for CRH or the weekly line. See RUNBOOK 5 (12-12 card).")
     n = zero_days_threshold()
     zero = _streak(state, by_day, today, counted_submissions)
     if len(zero) >= n:
@@ -141,7 +141,7 @@ def alert_lines(state: quota.QuotaState, events: list[dict], today: date | None 
 
 
 def week_lines(state: quota.QuotaState, today: date | None = None, cap: int | None = None) -> list[str]:
-    """周进度表：week k/8 · n/100 · gap · days_left · need/day。只认 live 提交。"""
+    """周进度表：week k/8 · n/35（2026-12-11 起）· gap · days_left · need/day。只认 live 提交。"""
     today = today or datetime.now(UTC).date()
     k = eligibility.week_index(today)
     prog = eligibility.weekly_progress(state, today)
@@ -167,7 +167,8 @@ def week_lines(state: quota.QuotaState, today: date | None = None, cap: int | No
                  f"gap {gap} · {days_left} day(s) left incl. today · need {need}/day{reach} · "
                  f"weeks met {met}/{eligibility.SCORING_WEEKS} (need {eligibility.WEEKS_NEEDED})")
     if not eligibility.eligibility_possible(state, today):
-        lines.append("ALERT ELIGIBILITY_IMPOSSIBLE: >=6 weeks at 100/week can no longer be met")
+        lines.append("ALERT ELIGIBILITY_IMPOSSIBLE: >=6 weeks at "
+                     f"{eligibility.WEEK_TARGET}/week can no longer be met")
     table = " | ".join(f"w{x['week']}:{x['count']}{'*' if x['met'] else ''}" for x in prog)
     lines.append(f"WEEK table (live notes, * = met): {table}")
     return lines

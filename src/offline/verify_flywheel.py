@@ -4,10 +4,10 @@
   1. 无真实回执 -> HOLD，不给 cap 建议（不凭空上调）；
   2. 低质量 -> LOWER，绝不上调（防 Not Helpful 掉配额）；
   3. 中等质量/样本不足 -> KEEP，不上调；
-  4. 高质量+足够样本 -> RAISE 到 >=15/day，且封顶 65；
+  4. 高质量+足够样本 -> RAISE 到 >=5/day（周线 35/7），且封顶 65；
   5. 代理标注 proxy=True，永不自动改 cap；
   6. 从真实结构是 evaluator 分桶聚合，未知桶不计入；
-  7. 周线数学：10/day=70<100，15/day=105>=100；14/day 仍不够。
+  7. 周线数学（12-11 起 35/周）：4/day=28<35，5/day=35>=35；5 恰好是 WI=0 的基础配额。
 """
 import sys
 from pathlib import Path
@@ -57,20 +57,21 @@ def main() -> int:
     check("样本不足不上调", a_few.action == "KEEP" and a_few.suggested_cap == ADMISSION_CAP)
 
     print("\n=== 4. 高质量+足够样本 -> 上调到周线 ===")
-    a_raise = advise(0.8, 40)
+    # 周线 35 只需 5/day，所以必须从不达标的 cap 起测（默认 ADMISSION_CAP=10 已达标）
+    a_raise = advise(0.8, 40, current_cap=4)
     check("高质量 RAISE", a_raise.action == "RAISE", a_raise.action)
-    check("建议 cap>=15 (100/week)", (a_raise.suggested_cap or 0) >= 15,
+    check("建议 cap>=5 (35/week)", (a_raise.suggested_cap or 0) >= 5,
           f"cap={a_raise.suggested_cap}")
     check("封顶 65/day", a_raise.suggested_cap <= HARD_CAP)
     a_max = advise(1.0, 1000, current_cap=999)
     check("current 超硬顶被夹到 65", a_max.suggested_cap == HARD_CAP)
 
-    # 2026-11-30 口径 bug：cap 已达标仍打 RAISE(15)，被误读成"还在升配额"。
+    # 2026-11-30 口径 bug：cap 已达标仍打 RAISE，被误读成"还在升配额"。
     a_ok = advise(0.8, 40, current_cap=MIN_CAP_FOR_WEEK)
     check("cap 已达标收敛为 KEEP", a_ok.action == "KEEP", a_ok.action)
     check("cap 已达标不被下调", a_ok.suggested_cap == MIN_CAP_FOR_WEEK)
     a_higher = advise(0.8, 40, current_cap=20)
-    check("cap 高于周线不回退到 15",
+    check("cap 高于周线不回退",
           a_higher.action == "KEEP" and a_higher.suggested_cap == 20,
           f"{a_higher.action}/{a_higher.suggested_cap}")
     a_bad_high_cap = advise(0.2, 50, current_cap=20)
@@ -99,9 +100,9 @@ def main() -> int:
     check("从 notes 结构聚合", n2 == 2 and abs(q2 - 1.0) < 1e-9, f"q={q2} n={n2}")
 
     print("\n=== 7. 周线数学反例 ===")
-    check("10/day=70<100", ADMISSION_CAP * 7 < 100)
-    check("15/day=105>=100", MIN_CAP_FOR_WEEK * 7 >= 100)
-    check("14/day 仍不够", 14 * 7 < 100)
+    check("4/day=28<35", 4 * 7 < 35)
+    check("5/day=35>=35", MIN_CAP_FOR_WEEK * 7 >= 35)
+    check("10/day 容错充足", ADMISSION_CAP * 7 >= 35)
     check("阈值声明一致", HIGH_KEEP < HIGH_RAISE and MIN_SAMPLES > 0)
 
     print(f"\nPASS={len(PASS)}  FAIL={len(FAIL)}")
