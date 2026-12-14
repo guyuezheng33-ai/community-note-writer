@@ -9,11 +9,11 @@
    writer 在这些帖上写英文 note，几乎必然被判 Not Helpful，而 CRNH 会把
    每日配额从 10 打到 5 或 2。lang 字段缺失时保留（不因缺字段误杀）。
 
-2. note request 数（MIN_NOTE_REQUESTS，默认 2）
+2. note request 数（MIN_NOTE_REQUESTS，默认 0 = 不过滤，只作排序信号）
    官方 feed 里约一半帖没有任何 note request。历史 641 次 LLM 调用中有 410
    次拒答，绝大多数发生在「没人认为这帖需要 note」的帖上。配额只有 10/天
    时，把预算花在有人明确请求的帖上，产出率高得多。
-   2026-12-12 上调到 2：`expected_crh_calibration.json` 显示 CRH 先验按 request 数
+   2026-12-12 曾上调到 2；2026-12-14 回退为 0（硬门槛把带 request 的老帖整片砍掉，\n   候选从 42 掉到 11，而 request 0 与 1 的 CRH 先验几乎相同，见 main._request_bucket）。\n   历史：`expected_crh_calibration.json` 显示 CRH 先验按 request 数
    分桶为 0/1 条 ≈10%、2 条 19.7%、3 条 24.4%、4 条 30.4%。request=1 与 request=0
    的命中率几乎一样（0.0967 vs 0.1013），只有 ≥2 才是真正的信号。实测 12h
    英文高曝光候选里 9 条中 4 条 ≥2，供帖够用。
@@ -59,7 +59,7 @@ def filter_langs(posts: list) -> tuple[list, int]:
 
 def filter_note_requests(posts: list, floor: int | None = None) -> tuple[list, int]:
     if floor is None:
-        floor = max(0, _env_int("MIN_NOTE_REQUESTS", 2))
+        floor = max(0, _env_int("MIN_NOTE_REQUESTS", 0))
     if floor <= 0:
         return posts, 0
     kept = [p for p in posts if len(p.note_request_suggestions or []) >= floor]
