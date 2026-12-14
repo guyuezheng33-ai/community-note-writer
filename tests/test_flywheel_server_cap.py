@@ -29,24 +29,31 @@ class TestServerCapOverride(unittest.TestCase):
         self.assertEqual(a.server_cap_day, "2026-12-12")
         self.assertIn("403", a.basis)
 
-    def test_blocked_even_when_env_already_at_server_cap(self):
-        # .env 已降到 5，但质量飞轮仍想升到周线 15；服务端 5 仍是硬顶。
+    def test_blocked_when_server_cap_below_weekly_target(self):
+        # 2026-12-11 周线 35 -> 需 5/day。服务端只给 3 时，周线物理上凑不满。
+        a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=5,
+                           server_cap=3, server_cap_day="2026-12-12")
+        self.assertEqual(a.action, "BLOCKED_BY_SERVER")
+        self.assertEqual(a.suggested_cap, 3)
+
+    def test_already_at_weekly_target_is_keep_not_blocked(self):
+        # 周线 35 只要 5/day：cap 已是 5 且服务端也是 5 时，应当 KEEP 而不是报警。
         a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=5,
                            server_cap=5, server_cap_day="2026-12-12")
-        self.assertEqual(a.action, "BLOCKED_BY_SERVER")
+        self.assertEqual(a.action, "KEEP")
         self.assertEqual(a.suggested_cap, 5)
 
     def test_server_cap_above_wanted_keeps_normal_raise(self):
-        a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=10,
+        a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=2,
                            server_cap=20, server_cap_day="2026-12-12")
         self.assertEqual(a.action, "RAISE")
-        self.assertEqual(a.suggested_cap, 15)  # 周线所需，且 <= 服务端 20
+        self.assertEqual(a.suggested_cap, 5)  # 周线 35/7=5，且 <= 服务端 20
         self.assertEqual(a.server_cap, 20)
 
     def test_no_server_cap_backward_compatible(self):
-        a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=10)
+        a = flywheel.advise(HIGH_Q, N_ENOUGH, current_cap=2)
         self.assertEqual(a.action, "RAISE")
-        self.assertEqual(a.suggested_cap, 15)
+        self.assertEqual(a.suggested_cap, 5)
         self.assertIsNone(a.server_cap)
         self.assertIsNone(a.server_cap_day)
 

@@ -2,7 +2,7 @@
 
 官方原文（wsdmcup2027.github.io，2026-11-28 核）：
   * 新写作者 10/day 起步，随 CRH rate 涨，被评 Not Helpful 会掉到 5 或 2。
-  * 领奖资格：8 计分期里 >=6 周、每周 >=100 note -> 需要 >=15/day。
+  * 领奖资格：8 计分期里 >=6 周、每周 >=35 note（2026-12-11 官方下调，原 100）-> 需要 >=5/day。
   * 竞赛硬上限 65/day，始终不可突破。
 
 为什么用 evaluator 分桶而不是 CRH：计分期（12-12 起）前没有 CRH 回执，
@@ -14,15 +14,15 @@ admission 期唯一真实反馈是 check_scores.py 的 test_result.evaluation_ou
   * quality_rate = HIGH 占比（SOMEWHAT/MEDIUM 半权），来自真实 evaluator 回执；
   * 无真实回执（n=0）-> 返回 HOLD，cap 建议 None，绝不凭空上调；
   * quality_rate 低于保持线 -> 建议下调或保持，绝不上调（防 Not Helpful 掉配额）；
-  * quality_rate 达到上调线且样本量足够 -> 建议 >=15/day（周线所需），
+  * quality_rate 达到上调线且样本量足够 -> 建议 >=5/day（周线所需），
     但封顶 65/day，且永远是"建议"，实际改 .env 需人工在 admission 期确认。
 """
 from dataclasses import dataclass
 from typing import Any
 
-WEEK_TARGET = 100
+WEEK_TARGET = 35  # 2026-12-11 官方周线 100 -> 35
 DAYS_PER_WEEK = 7
-MIN_CAP_FOR_WEEK = -(-WEEK_TARGET // DAYS_PER_WEEK)  # ceil(100/7)=15
+MIN_CAP_FOR_WEEK = -(-WEEK_TARGET // DAYS_PER_WEEK)  # ceil(35/7)=5
 HARD_CAP = 65
 ADMISSION_CAP = 10
 
