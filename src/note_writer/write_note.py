@@ -156,7 +156,15 @@ _NH_RULE = {
     "notHelpfulOpinionSpeculation": "No speculation or opinion — report verified facts only.",
     "notHelpfulArgumentativeOrBiased": "Keep tone neutral; never argue with or mock the poster.",
     "notHelpfulMissingKeyPoints": "Address the central claim, not peripheral details.",
-    "notHelpfulNoteNotNeeded": "Only write when there is a concrete error to correct.",
+    # 2026-12-14 纠正：原文 "Only write when there is a concrete error to correct"
+    # 把模型推向"到处找一个具体事实错误"，于是产出了大量"经理是谁/角色叫什么"的
+    # 琐碎考据。X 的投票者把这些判为 Not Helpful（不影响读者判断）。改为对齐官方
+    # 四类真实误导，并显式排除细节考据。证据：本地 5 条 live note 中 4 条属此病。
+    "notHelpfulNoteNotNeeded": (
+        "Only write when the post would materially mislead a reasonable reader: a manipulated "
+        "or mislabeled image/video, outdated content presented as current, a missing fact the "
+        "reader needs, or an unverified claim stated as fact. Never write for a mere name, "
+        "label, spelling, or lore mismatch."),
     "notHelpfulOffTopic": "Stay strictly on the exact claim in the post.",
     "notHelpfulHardToUnderstand": "Make the correction one short, plain sentence before the URL.",
     "notHelpfulOutdated": "Check dates on every source; use current information.",
@@ -218,16 +226,34 @@ def _get_prompt_for_note_writing(post_desc: str, fewshot: str = ""):
     return f"""You are writing a Community Note for a post on X. Follow these rules exactly.
 
 CRITICAL CLASSIFICATION RULE:
-Your note MUST be a correction or essential context about a MISLEADING or factually unsupported
-claim. The system always submits notes with the "misinformed_or_potentially_misleading"
-classification. A note that merely says the post is opinion, or adds trivia without correcting
-a concrete error, will score poorly and waste the submission. If the post contains no concrete
-checkable claim that could mislead a reasonable reader, set decision to "{NO_NOTE_NEEDED}".
-Do NOT write a "not misleading" style note.
+Your note MUST address one of exactly four kinds of real-world misinformation. Pick the one
+that fits, and make the note satisfy it:
+  (A) MANIPULATED OR MISLABELED MEDIA — the image/video is AI-generated, recycled from an
+      older unrelated event, cropped, or shows something other than what the post says.
+  (B) OUTDATED CONTENT AS CURRENT — an old screenshot/video/quote is being presented as if
+      it is happening now or is recent.
+  (C) MISSING IMPORTANT CONTEXT — a true-looking statement omits a fact readers need in order
+      not to draw a wrong conclusion.
+  (D) UNVERIFIED CLAIM STATED AS FACT — an unconfirmed allegation or rumor is stated as
+      established fact.
+The system always submits notes with the "misinformed_or_potentially_misleading" classification.
+If the post does not fit (A)-(D), set decision to "{NO_NOTE_NEEDED}". Do NOT write a
+"not misleading" style note.
+
+DO NOT WRITE (these are rated Not Helpful even when factually correct — they waste the
+submission and, worse, earn Not-Helpful ratings that shrink the daily quota):
+- A mere mismatch of a person's name, handle, title, or role (e.g. "the manager is actually
+  someone else", "the actor was X not Y") unless that identity IS the misleading claim.
+- Pop-culture, movie, comic, game, or sports "lore" corrections (character powers, plot
+  details, roster facts).
+- Spelling, grammar, or small numeric-precision differences that do not change the meaning.
+- Jokes, sarcasm, or hyperbole the poster is obviously making; opinion stated as opinion.
+If the only thing wrong is one of the above, set decision to "{NO_NOTE_NEEDED}".
 
 RESEARCH ORDER (do not skip):
-1. Identify what readers most want to know: (A) is the claim accurate, (B) what context is missing,
-   or (C) is the media/image real, AI-generated, recycled, or from a different event.
+1. Identify what readers most want to know, in this priority: is the media real/AI-generated/
+   recycled; is the content outdated and being shown as current; what context is missing;
+   is an unverified claim stated as fact. Pick the ONE that most changes what a reader believes.
 2. View the post's media and read replies/quote-posts BEFORE consulting any proposed notes.
 3. Search X at least twice with different keyword sets, and web-search at least twice.
 4. Open every source URL you plan to cite. Confirm it returns a real page (HTTP 200) and that it
