@@ -149,8 +149,19 @@ def _resolve_note_tags(response: dict, post_with_context) -> list:
     写媒体 note（普通贡献者是 2+，10+ 才含链接）。我们 Writing Impact 为 0，
     因此 MEDIA_NOTES 关闭时绝不能把标签压成单个——单标签的"普通 note"是双输桶
     （CRH 11.52% / CRNH 4.62%，n=118739）。
+
+    2026-12-14 加固：模型偶尔会编出 schema 枚举里没有的标签（实测
+    `unverified_claim_as_fact` 让整轮跑批在 MisleadingTag(t) 处 ValueError 崩掉）。
+    未知标签一律丢弃而不是抛异常：宁可退到默认标签，也不能让一条脏输出炸掉整轮。
     """
-    tags = [MisleadingTag(t) for t in response["misleading_tags"]]
+    tags = []
+    for raw in response.get("misleading_tags") or []:
+        try:
+            tags.append(MisleadingTag(raw))
+        except ValueError:
+            continue
+    if not tags:
+        tags = [MisleadingTag.other]
     if _media_notes_enabled() and response.get("media_manipulated") and post_with_context.post.media:
         return [MisleadingTag.manipulated_media]
     return tags

@@ -51,12 +51,14 @@ class RankRecencyTest(unittest.TestCase):
         self.assertIs(ordered[0], new)
         self.assertIs(ordered[1], old)
 
-    def test_recency_beats_score(self):
-        # 2026-12-14 新契约：新鲜度压过 request 数（评分窗口只有 24h）
+    def test_request_bucket_beats_recency(self):
+        # 2026-12-14 三改：request>=2 的帖先处理。calibration 显示 request 0 与 1
+        # 的 CRH 先验都是约 10%，而 2 条 19.7%、3 条 24.4%，所以 >=2 值得排在
+        # 更年轻的 0/1 帖前面。
         high_old = _ctx(700, 3)
         low_new = _ctx(5, 1)
         ordered = _rank_posts([low_new, high_old])
-        self.assertIs(ordered[0], low_new)
+        self.assertIs(ordered[0], high_old)
         self.assertGreater(selection_score(high_old), selection_score(low_new))
 
     def test_score_still_breaks_ties(self):

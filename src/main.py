@@ -307,10 +307,33 @@ def _has_media(p: PostWithContext) -> int:
     return 1 if getattr(p.post, "media", None) else 0
 
 
-def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序：曝光增速 > 绝对曝光 > 新鲜度 > note-request 数。
+def _request_bucket(p: PostWithContext) -> int:
+    """note-request 数分桶（2026-12-14 第三轮）。
 
-    2026-12-14 第二轮调整（证据：我们 20 条 live note 里 19 条过 3 天仍 pending）：
+    本地 calibration（expected_crh_calibration.json）按 request 数分桶的 CRH 先验：
+    0 条 10.1%、1 条 9.7%、2 条 19.7%、3 条 24.4%、4 条 30.4%。
+    也就是说 0 与 1 没有区别，只有 >=2 才是真信号。所以 0/1 并桶，>=2 逐级抬升。
+    返回 0..3，作为处理顺序的最高优先级（不改 gate 判据）。
+    """
+    n = len(getattr(p, "note_request_suggestions", None) or [])
+    if n <= 1:
+        return 0
+    if n == 2:
+        return 1
+    if n <= 4:
+        return 2
+    return 3
+
+
+def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
+    """主序：note-request 桶 > 曝光增速 > 绝对曝光 > 新鲜度 > selection_score。
+
+    2026-12-14 第三轮调整（证据：把 MIN_NOTE_REQUESTS 从硬门槛 2 降到 1 后，
+    400 帖里候选从 11 涨到 20，但产量仍不够 5 条/天；而 request 0 vs 1 的 CRH
+    先验几乎相同）：
+      - 硬门槛会把带 request 的老帖整片砍掉，却换不来先验提升 → 改为排序信号；
+      - request>=2 的帖先处理（先验 19.7%~30.4%），不足 5 条时再用 0/1 的补；
+      - 其余仍按 2026-12-14 第二轮的证据链：
       - 官方 bridges 规则要求 5+ 正因子 + 5+ 负因子共 10 个评分者同意，所以
         "拿到足够评分"才是 CRH 的前置条件，笔记质量只是必要条件；
       - 绝对曝光高但已定型的帖，新 note 挂上去很难再被足够多人看到；正在传播
@@ -324,8 +347,8 @@ def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
     """
     return sorted(
         posts,
-        key=lambda p: (_velocity_bucket(p), _reach_bucket(p), _recency_ts(p),
-                       selection_score(p)),
+        key=lambda p: (_request_bucket(p), _velocity_bucket(p), _reach_bucket(p),
+                       _recency_ts(p), selection_score(p)),
         reverse=True,
     )
 
@@ -1016,12 +1039,27 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
             _log(ctx, "run", "-", decision="budget_exhausted", skipped=left)
             break
         chunk = posts[i:i + step]
+        # 2026-12-14：单帖异常不得炸掉整轮。实测一条非法 misleading_tag 让
+        # MisleadingTag(t) 抛 ValueError，f.result() 直接把整个 run 带崩、当天额度报废。
+        # 这里把异常收敛成一条 error 结果，剩余帖子继续处理。
         if concurrency > 1:
             with ThreadPoolExecutor(max_workers=concurrency) as ex:
                 futures = [ex.submit(_worker, p, dry_run, test_mode, ctx) for p in chunk]
-                outcomes.extend(f.result() for f in futures)
+                for f, p in zip(futures, chunk):
+                    try:
+                        outcomes.append(f.result())
+                    except Exception as exc:  # noqa: BLE001 - 单帖失败必须可观测且可继续
+                        msg = f"{type(exc).__name__}: {exc}"
+                        print(f"  [error] worker crashed on {p.post.post_id}: {msg}")
+                        outcomes.append(("error", msg))
         else:
-            outcomes.extend(_worker(p, dry_run, test_mode, ctx) for p in chunk)
+            for p in chunk:
+                try:
+                    outcomes.append(_worker(p, dry_run, test_mode, ctx))
+                except Exception as exc:  # noqa: BLE001 - 同上
+                    msg = f"{type(exc).__name__}: {exc}"
+                    print(f"  [error] worker crashed on {p.post.post_id}: {msg}")
+                    outcomes.append(("error", msg))
 
     c = Counter(o[0] for o in outcomes)
     print("\n=== RUN SUMMARY ===")
