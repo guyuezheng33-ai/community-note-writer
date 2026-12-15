@@ -184,6 +184,41 @@ def rank_sources(sources: list[SourceItem]) -> list[SourceItem]:
     return sorted(sources, key=lambda s: (source_rank(s), _unknown_domain(s)))
 
 
+_SOCIAL_HOSTS = (
+    # 2026-12-15 实测教训：唯一一条被判 Not Helpful 的 note 用的是
+    # "According to TikTok ... According to Instagram"，两个来源都是 UGC 平台。
+    # 之前 source_rank 只把它们排到末位、并不剔除，模型照样抄进 note。
+    # CN 评分者对"拿社媒当权威来源"是零容忍的，所以这里改成硬剔除：
+    # 剥离后若无来源，weak_only 自然为 True，走既有拒答路径（宁缺勿滥）。
+    "tiktok.com", "instagram.com", "facebook.com", "fb.com", "fb.watch",
+    "youtube.com", "youtu.be", "threads.net", "threads.com", "reddit.com",
+    "pinterest.com", "tumblr.com", "snapchat.com", "twitch.tv", "imgur.com",
+    "telegram.me", "t.me", "whatsapp.com", "linkedin.com", "discord.gg",
+    "x.com", "twitter.com",
+)
+
+
+def drop_social_sources(sources: list[SourceItem]) -> list[SourceItem]:
+    """剔除 UGC/社媒主机，只留可当"外部可信来源"引用的站点。
+
+    与 source_rank 的区别：source_rank 只排序，本函数**直接移除**。
+    判据零放宽（gate 仍逐条 HTTP 200），只是不再把社媒当来源喂给模型。
+    """
+    kept: list[SourceItem] = []
+    for s in sources:
+        try:
+            host = (urlparse(s.url).netloc or "").lower()
+        except ValueError:
+            continue
+        if not host:
+            # 无主机名的链接不可能是可核验来源
+            continue
+        if any(host == h or host.endswith("." + h) for h in _SOCIAL_HOSTS):
+            continue
+        kept.append(s)
+    return kept
+
+
 def source_quality_counts(sources: list[SourceItem]) -> tuple[int, int, bool]:
     """统计核查站/权威媒体命中数，并判断是否全为弱来源。
 
@@ -554,6 +589,12 @@ def research_urls(
 
     # 权威来源优先排序：核查站 > 权威媒体 > 其他，让模型优先引用能拿
     # ClaimOpinion High 的来源类型。只排序不剔除，HTTP 200 判据已在上面执行。
+    # 2026-12-15：先硬剔除社媒（tiktok/instagram/youtube/x 等），再排序。
+    # 顺序很重要——若先排序，社媒会占住"其他"组的位置继续注入 prompt。
+    before_social = len(found_src)
+    found_src = drop_social_sources(found_src)
+    if len(found_src) != before_social:
+        reasons.append(f"social_sources_dropped {before_social - len(found_src)}")
     found_src = rank_sources(found_src)
     fc_hits, auth_hits, weak_only = source_quality_counts(found_src)
     reason = "; ".join(reasons) if found_src else ("no external urls: " + "; ".join(reasons))

@@ -286,6 +286,10 @@ submission and, worse, earn Not-Helpful ratings that shrink the daily quota):
   details, roster facts).
 - Spelling, grammar, or small numeric-precision differences that do not change the meaning.
 - Jokes, sarcasm, or hyperbole the poster is obviously making; opinion stated as opinion.
+- Optical illusions, magic tricks, "pause the video and X disappears" clips, or AI-generated
+  entertainment where nothing factual about the world is asserted. Explaining HOW the trick works
+  is not a correction — it reads as trivia and is rated Not Helpful. Measured 2026-12-15: our only
+  decided note was exactly this and was rated Not Helpful.
 If the only thing wrong is one of the above, set decision to "{NO_NOTE_NEEDED}".
 
 RESEARCH ORDER (do not skip):
@@ -308,6 +312,10 @@ WRITING RULES:
   or labels like "[Source]". Put raw URLs directly in the text.
 - Include at least one full URL (https://...). Every URL must be real and return HTTP 200.
 - Prefer primary sources and sources trusted by people across the political spectrum.
+- NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
+  Threads) as a source or write "According to TikTok/Instagram". These are not credible external
+  sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social
+  posts, refuse with "{NO_NOTE_NEEDED}" and keep searching for a news/fact-check/government source.
 - No opinion, speculation, or moralizing. Just the verifiable correction and its source.
 
 EFFECTIVENESS RULES (measured on 114 of our own notes by evaluator score; each raises the
