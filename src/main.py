@@ -781,7 +781,14 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
          suggested_link_count=len(getattr(post, "suggested_source_links_with_counts", None) or []),
          # 观测项：本条是否以媒体 note 提交。快照隔天才能看到 isMediaNote，
          # 落日志用于「提交声明 vs 官方回执」对账。
-         is_media_note=bool(getattr(note, "is_media_note", False)))
+         is_media_note=bool(getattr(note, "is_media_note", False)),
+         # 观测项（2026-12-15 补）：提交事件此前不记录 misleading_tags，导致事后
+         # 无法核对"最终提交出去的是哪套标签"。历史数据里单 tag 非媒体 note 的
+         # CRNH 明显更高（4.62% vs 1.96%），而写出阶段的 note 事件可能有多个候选
+         # 版本，只有提交事件能定版，故在此落最终 tags。
+         # 取值复用 _tags_of：测试里的 note 是 Mock，直接 list(Mock()) 会抛
+         # TypeError 并让整条 worker 崩掉（已被 test_main_summary_smoke 抓到一次）。
+         misleading_tags=_tags_of(note))
     return ("submitted", "")
 
 
