@@ -312,6 +312,11 @@ WRITING RULES:
   or labels like "[Source]". Put raw URLs directly in the text.
 - Include at least one full URL (https://...). Every URL must be real and return HTTP 200.
 - Prefer primary sources and sources trusted by people across the political spectrum.
+- NEVER cite a partisan commentary or aggregator site (ZeroHedge, Infowars, Gateway Pundit,
+  RT, Sputnik, Breitbart, Daily Kos, Media Matters, and similar opinion/advocacy outlets) when a
+  fact-check, wire service, or the issuing body's own page is in the source list. Raters on both
+  sides discount these; a correct correction sourced only from them is routinely rated Not Helpful.
+  State the correction from the official or fact-check source instead.
 - NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
   Threads) as a source or write "According to TikTok/Instagram". These are not credible external
   sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social
