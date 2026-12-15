@@ -87,6 +87,42 @@ def filter_reach(posts: list) -> tuple[list, int]:
     return kept, len(posts) - len(kept)
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("false", "0", "no", "off")
+
+
+def zero_request_is_deadweight() -> bool:
+    """req=0 的帖在当前配置下是否必然被放弃（用于把放弃点前移到起草之前）。
+
+    2026-12-15：`main._zero_request_guard` 会把「req=0 且非媒体 note」的提交
+    拦掉，但那个拦截发生在**起草之后** —— 每条这样的帖仍然要付一次检索 +
+    LLM 起草 + evaluate_note + URL 探测的完整成本，最后的决定必然是 skip。
+    实测 12-15 的 400 帖队列里 req=0 占前 30 的约 1/3，等于每轮白烧三分之
+    一的预算。
+
+    仅当以下三条同时成立时才认为"必然放弃"，任何一条不成立就退回旧行为：
+      1) 不是 test_mode（test_mode 提交不消耗真实配额，guard 不生效）
+      2) ZERO_REQUEST_MEDIA_ONLY 为真（guard 开启）
+      3) MEDIA_NOTES 为假（否则媒体 note 仍可挂在 req=0 的帖上）
+    """
+    return (
+        not _env_flag("TEST_MODE", False)
+        and _env_flag("ZERO_REQUEST_MEDIA_ONLY", True)
+        and not _env_flag("MEDIA_NOTES", True)
+    )
+
+
+def filter_zero_request_deadweight(posts: list, enabled: bool) -> tuple[list, int]:
+    """起草前剔除 req=0 的帖：结果与"起草后被 guard 拦掉"完全一致，只省成本。"""
+    if not enabled:
+        return posts, 0
+    kept = [p for p in posts if len(p.note_request_suggestions or []) > 0]
+    return kept, len(posts) - len(kept)
+
+
 def apply_all(posts: list) -> tuple[list, dict, list]:
     """按 语言 -> 曝光 -> note request 顺序过滤。
 

@@ -325,27 +325,65 @@ def _request_bucket(p: PostWithContext) -> int:
     return 3
 
 
+# 2026-12-15 五改：帖子拥挤度对「我们自己那条 note」的实测期望。
+#
+# 数据来源：cn.db 全量 2,775,047 条 MISINFORMED_OR_POTENTIALLY_MISLEADING note，
+# 按所在帖的最终 note 数 k 分组，求该组内所有 note 的平均 CRH 率（即"我们在这个
+# 尺寸的帖上留一条 note"的期望，位置按该帖真实位置分布平均）：
+#   k=1 → 8.85%   k=2 → 13.01%   k=3 → 13.66%   k=4 → 12.82%   k=5 → 11.16%
+#   k=6 → 8.85%   k=7 → 7.32%    k=8 → 5.95%    k=9 → 5.76%    k=10 → 4.74%
+#   k=12 → 3.27%  k=14 → 2.50%
+# 曲线是单峰：峰值在 k=3。控制位置后这个效应依然独立存在——只看 rk=1 的 note，
+# 帖内 1 条 8.85%、2 条 12.47%、3-4 条 11.91%、5-8 条 7.23%、9+ 条 2.77%。
+#
+# 为什么旧 calibration 会误导：expected_crh_calibration.json 量的是"这个帖会不会
+# 出现任意一条 CRH"（帖级），拥挤帖当然更容易被某个队命中，于是 req 4+ 被算成
+# 30.4% 并排到最前。但那只说明别人能命中，不说明我们那条会命中；帖子越挤，我们
+# 被挤到第 6 条以后（rk6 6.72% → rk8 3.54%）。
+_TRUSTED_TRAFFIC_SIZE_EV = {
+    1: 0.0885,
+    2: 0.1301,
+    3: 0.1366,
+    4: 0.1282,
+    5: 0.1116,
+    6: 0.0885,
+    7: 0.0732,
+    8: 0.0595,
+}
+
+
+def _expected_crh_bucket(p: PostWithContext) -> int:
+    """按「预计会多少人在这个帖上写 note」给出期望 CRH 千分比，作主排序键。
+
+    用 note-request 数作帖内最终 note 数的估计，并做两侧夹紧：
+      * req 0 与 1 都按 1 条（我们多半是唯一那条）：8.85%
+      * req >=8 按 8 条：5.95%（真实分布到 12 条时只有 3.27%，此处刻意保守，
+        不给"更差"额外加权，避免和供给/曝光信号互相打架）
+    实测佐证：2026-12-15 17:05，按旧排序（req 降序）处理到的最前面两个帖
+    req=12 / req=9 分别返回 403 post_saturated —— 池子里最挤的帖已被写满。
+    """
+    n = len(getattr(p, "note_request_suggestions", None) or [])
+    k = min(max(n, 1), 8)
+    return round(_TRUSTED_TRAFFIC_SIZE_EV[k] * 1000)
+
+
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
-    """主序：note-request 桶 > 绝对曝光 > 曝光增速 > 新鲜度 > selection_score。
+    """主序：期望 CRH（按帖子拥挤度）> 绝对曝光 > 曝光增速 > 新鲜度 > selection_score。
 
-    2026-12-14 第四轮（关键证据：cn.db 全量 342 万条 note）
-      - 把状态判定过的 note 按 cls 分组：MISINFORMED 类一旦判定，CRH 占 78.2%
-        (367941/470667)；NOT_MISLEADING 类几乎必死 (165/59710 = 0.28%)。
-      - 也就是说 note 质量不是主要矛盾，"能不能凑够约 10 个评分者进入判定"
-        才是。全库 85% 的 note 永远停在 pending（2052742/2413668）。
-      - 判定率由"有多少人真正看到这条 note"决定，而 CN 把待评分 note 按影响
-        排序推给评分者，所以绝对曝光比"当前增速"更直接。老帖增速低但曝光高，
-        仍会持续被评分者看到；增速只在曝光同档时才有区分度。
+    2026-12-15 五改（关键证据：cn.db 2,775,047 条 MISINFORMED note 按帖内 note
+    数分层，见 _expected_crh_bucket）：把主键从「req 越大越优先」改成「期望 CRH
+    单峰曲线」，req 3 最高（13.66%），req>=6 掉到 8.85% 以下，req 9/12 实测直接
+    403 写满。旧逻辑把最挤的帖排最前，等于每轮先把预算烧在写不进去或必然低分的
+    帖上。次级键全部保持 12-14 轮已验收的契约不变（曝光 > 增速 > 新鲜度 > sugg）。
 
-    2026-12-14 第三轮（保留）：
-      - note-request 数按 calibration 分桶：0/1 条约 10%，2 条 19.7%，3 条 24.4%，
-        4 条 30.4%。0 与 1 无差别 → 并桶；>=2 逐级优先。
-      - 硬门槛会把带 request 的老帖整片砍掉却换不来先验提升 → 改为排序信号。
-    不改任何 gate 判据，只决定处理顺序。
+    2026-12-14 第四轮（保留）：
+      - MISINFORMED 类一旦判定，CRH 占 78.2%；NOT_MISLEADING 类几乎必死。
+      - 全库 85% 的 note 永远停在 pending，判定率由"有多少人真正看到"决定，
+        所以绝对曝光比"当前增速"更直接；增速只在曝光同档时才有区分度。
     """
     return sorted(
         posts,
-        key=lambda p: (_request_bucket(p), _reach_bucket(p), _velocity_bucket(p),
+        key=lambda p: (_expected_crh_bucket(p), _reach_bucket(p), _velocity_bucket(p),
                        _recency_ts(p), selection_score(p)),
         reverse=True,
     )
@@ -749,7 +787,9 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
             lines.append(f"\n{decision.halt_reason}\n")
         print("".join(lines) + "\n")
         _log(ctx, "submit", post_id, decision="rejected", reason=detail[:300],
-             status_code=rej.status, kind=rej.kind, **decision.as_log())
+             status_code=rej.status, kind=rej.kind,
+             req=len(getattr(post, "note_request_suggestions", None) or []),
+             **decision.as_log())
         if decision.halted:
             _log(ctx, "run", "-", decision="halted", reason=decision.halt_reason,
                  status_code=rej.status, kind=rej.kind)
@@ -959,6 +999,19 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         if not posts:
             posts = pre_request
             print(f"Note-request filter fallback: restored {len(posts)} posts")
+    # 2026-12-15：req=0 的普通 note 在 live 期必然被 _zero_request_guard 拦掉，
+    # 但旧流程是在起草之后才拦，每轮白烧三分之一预算在必丢的帖上。这里把放弃点
+    # 前移到起草之前，结果完全等价、只省成本。判据见 post_filters.zero_request_is_deadweight。
+    deadweight = post_filters.zero_request_is_deadweight()
+    if deadweight:
+        kept, dropped0 = post_filters.filter_zero_request_deadweight(posts, True)
+        if kept:
+            posts = kept
+            print(f"Zero-request deadweight: dropped {dropped0} posts (guard would skip them later)")
+            _log(ctx, "run", "-", decision="zero_request_skipped", dropped=dropped0,
+                 left=len(posts))
+        else:
+            print("Zero-request deadweight: all candidates have 0 requests, keeping them")
     # 帖级可写性预筛（2026-12-14）：实测 40 条真实 feed 只有 27.5% 值得写，
     # 且 note_request 数与可写性无关——按 n_sugg 排会先撞娱乐八卦，模型只能写
     # 细节考据。这里用一次批量 LLM 调用判定，只留可写帖并按其类型优先级排序。
