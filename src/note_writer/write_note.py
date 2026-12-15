@@ -417,6 +417,7 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
     """candidate_index 只用于 openweight 的 best-of-N 多样化；其他 provider 忽略。"""
     desc = _get_post_with_context_description_for_prompt(post_with_context)
     src_authority, weak_only = 0, False
+    research_result = None
     spec = llm_provider.current()
     if spec.external_research:
         # openweight 模型无内置联网：先经外接检索拿真实来源注入 context，
@@ -504,10 +505,13 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
     # 被 URL gate 正确拒绝、整条 note 丢弃）。检测 note 里不在注入来源白名单
     # 的 URL，命中则带纠正反馈重写一次；重写后必须仍通过白名单校验才采用，
     # 否则保留原文由 gate 正常拒绝——绝不放宽任何 gate 判据。
-    if spec.self_check_rewrites and \
-            os.getenv("URL_HALLUCINATION_REWRITE", "true").strip().lower() not in ("false", "0", "no"):
+    url_rewrite_on = spec.self_check_rewrites and \
+        os.getenv("URL_HALLUCINATION_REWRITE", "true").strip().lower() not in ("false", "0", "no")
+    url_rewrite_attempted = False
+    if url_rewrite_on:
         from note_writer.text_features import hallucinated_urls
         if hallucinated_urls(note_text, desc):
+            url_rewrite_attempted = True
             try:
                 from note_writer.llm_util import openweight_rewrite_fabricated_url
                 rewritten = openweight_rewrite_fabricated_url(
@@ -520,6 +524,41 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
                     note_text = rtext
             except Exception:  # noqa: BLE001, S110 - 重写失败保留原文，不拖垮该帖产出
                 pass
+    # 引用来源硬闸（2026-12-15）：note 里出现的每个 URL，都必须是**注入给模型的
+    # 检索来源**之一，且不得是 UGC/社媒主机。
+    # 为什么必须补这一道：旧的 URL 校验（hallucinated_urls）把整段 desc 当白名单，而
+    # desc 含原帖正文；模型只要把帖文自带的 TikTok/YouTube 链接抄进 note 就算"合法"，
+    # 于是 "According to TikTok, ..." 这种必然被判 Not Helpful 的写法一路通到提交。
+    # 实测证据：计分期 22 条 note 里至少 2 条引了 UGC，榜上唯一一条 CRNH 正是这一类。
+    # 处置与既有重写策略一致：带反馈重写一次；仍不合格则拒答（宁缺勿滥），不放宽判据。
+    if research_result is not None and \
+            os.getenv("CITABLE_SOURCES_GATE", "true").strip().lower() not in ("false", "0", "no"):
+        from note_writer.research import non_citable_citations
+        bad = non_citable_citations(note_text, research_result)
+        if bad:
+            # 每条 note 只给一次重写机会（上面的 URL 幻觉块可能已经用过）；关掉重写
+            # 开关时这里也只拒不改，避免"关了重写却仍在调用模型"。
+            if url_rewrite_on and not url_rewrite_attempted:
+                url_rewrite_attempted = True
+                try:
+                    from note_writer.llm_util import openweight_rewrite_fabricated_url
+                    rewritten = openweight_rewrite_fabricated_url(
+                        _get_prompt_for_note_writing(desc, fewshot), NOTE_RESPONSE_SCHEMA, note_text,
+                    )
+                    rtext = rewritten.get("note_text")
+                    if rewritten.get("decision") == "WRITE NOTE" and isinstance(rtext, str) \
+                            and rtext.strip() and not non_citable_citations(rtext, research_result):
+                        note_text = rtext
+                        bad = []
+                except Exception:  # noqa: BLE001, S110 - 重写失败按下方的拒答路径处理
+                    pass
+            if bad:
+                return NoteResult(
+                    post=post_with_context,
+                    error=f"non-citable citations: {bad[:3]}",
+                    context_description=desc, source_authority=src_authority,
+                    weak_sources_only=weak_only,
+                )
     note_tags = _resolve_note_tags(response, post_with_context)
     return NoteResult(
         post=post_with_context,
