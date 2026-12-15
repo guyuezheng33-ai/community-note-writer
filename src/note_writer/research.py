@@ -16,6 +16,7 @@
   本层不做"可信度背书"。
 - 该层只在 LLM_PROVIDER=openweight 时启用；其他 provider 行为完全不变。
 """
+import base64
 import html
 import os
 import re
@@ -497,11 +498,157 @@ def search_page_health(page: str) -> str:
     return "ok"
 
 
-def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[SourceItem]:
-    """检索并返回带真实标题/摘要的来源；失败返回空，不伪造。
+# 2026-12-15：DDG 在本机已整站不可达（duckduckgo.com / html.* / lite.* 全部
+# ConnectTimeout，实测 12/12 失败），而 code 把"检索失败"当成"没有证据"→ 直接
+# 拒答。这曾让 57%(下午)/77%(晚上) 的候选变成 NOT ENOUGH EVIDENCE。Bing /
+# Google / Brave 同机均 200，故改为多后端链，Bing 优先（结果页含 b_algo 块，
+# 可解析出直链 h2>a），DDG 保留为兜底（有网络时仍可用）。
+_BING_URL = "https://www.bing.com/search"
+_BING_HDR = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
-    WEB_SEARCH_STATUS.last 记录最近一次检索的健康度（ok / empty_page(challenge)
-    / fetch_error），供 research_urls 写入 reason，使检索服务降级可见。
+
+def _bing_target(href: str) -> str:
+    """把 Bing 的 ck/a 跳转串还原成真实目标 URL。
+
+    Bing 把结果包成 `https://www.bing.com/ck/a?...&u=a1<base64url>`，"a1" 是版本
+    前缀，其后是目标 URL 的 base64url。这里只做解码还原，不拼接、不推测；解码
+    失败或解出非 http(s) 时返回空串，由调用方丢弃该条。
+    """
+    if "bing.com/ck/a" not in href:
+        return href if href.startswith("http") else ""
+    m = re.search(r"[?&](?:amp;)?u=a1([A-Za-z0-9_\-]+)", href)
+    if not m:
+        return ""
+    raw = m.group(1)
+    try:
+        dec = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8")
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return ""
+    return dec if dec.startswith("http") else ""
+
+
+def parse_bing_sources(html_text: str) -> list[SourceItem]:
+    """从 Bing 结果页解析 (URL, 标题, 摘要)。
+
+    URL 取 `<h2><a href>` 的真实目标（ck/a 跳转串经 `_bing_target` 解码还原）。
+    标题与摘要只做去标签与实体还原，不生成、不改写、不推测。
+    """
+    text = html_text or ""
+    blocks = re.split(r'<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>', text, flags=re.IGNORECASE)
+    if len(blocks) < 2:
+        return []
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+    for block in blocks[1:]:
+        ma = re.search(
+            r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+            block, re.DOTALL | re.IGNORECASE,
+        )
+        if not ma:
+            continue
+        url = _bing_target(html.unescape(ma.group(1)))
+        if not url or not is_external_source(url) or url in seen:
+            continue
+        seen.add(url)
+        ms = re.search(r"<p[^>]*>(.*?)</p>", block, re.DOTALL | re.IGNORECASE)
+        out.append(SourceItem(
+            url=url,
+            title=_clean_text(ma.group(2)),
+            snippet=_clean_text(ms.group(1))[:400] if ms else "",
+        ))
+    return out
+
+
+def bing_page_health(page: str) -> str:
+    """Bing 结果页健康度：有 b_algo/b_results 结构才算 ok。"""
+    if not page:
+        return "empty_page(challenge)"
+    return "ok" if ("b_algo" in page or "b_results" in page) else "empty_page(challenge)"
+
+
+_BINGNEWS_URL = "https://www.bing.com/news/search"
+
+
+def _bingnews_target(link: str) -> str:
+    """Bing News RSS 的 <link> 是 apiclick 跳转，真实地址在 url= 参数里。"""
+    href = html.unescape(link or "")
+    m = re.search(r"[?&](?:amp;)?url=([^&]+)", href)
+    if m:
+        href = unquote(m.group(1))
+    return href if href.startswith("http") else ""
+
+
+def parse_bingnews_rss(xml_text: str) -> list[SourceItem]:
+    """解析 Bing News RSS：<item> 内 title / link / description。
+
+    2026-12-15 实测此通道在本机可用且与查询相关（Bing 网页版在无 cookie 时
+    会返回与查询无关的缓存页，已从默认链移除）。标题与摘要只做去标签/实体
+    还原，不改写；link 只解码 Bing 的 url= 跳转参数，不拼接不猜测。
+    """
+    text = xml_text or ""
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+    for block in re.findall(r"<item>(.*?)</item>", text, flags=re.DOTALL | re.IGNORECASE):
+        mt = re.search(r"<title>(.*?)</title>", block, re.DOTALL | re.IGNORECASE)
+        ml = re.search(r"<link>(.*?)</link>", block, re.DOTALL | re.IGNORECASE)
+        md = re.search(r"<description>(.*?)</description>", block, re.DOTALL | re.IGNORECASE)
+        url = _bingnews_target(_clean_text(ml.group(1)) if ml else "")
+        if not url or not is_external_source(url) or url in seen:
+            continue
+        seen.add(url)
+        out.append(SourceItem(
+            url=url,
+            title=_clean_text(mt.group(1)) if mt else "",
+            snippet=_clean_text(md.group(1))[:400] if md else "",
+        ))
+    return out
+
+
+def bingnews_page_health(page: str) -> str:
+    if not page:
+        return "empty_page(challenge)"
+    return "ok" if "<item>" in page else "empty_feed"
+
+
+_BINGNEWS_HDR = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
+}
+
+_BACKEND_FETCH = {
+    "bingnews": lambda q, wf, t: wf(_BINGNEWS_URL, {"q": q, "format": "rss"}, _BINGNEWS_HDR, t),
+    "bing": lambda q, wf, t: wf(_BING_URL, {"q": q, "setlang": "en"}, _BING_HDR, t),
+    "ddg": lambda q, wf, t: wf(_DDG_URL, {"q": q}, _DDG_HDR, t),
+}
+_BACKEND_PARSE = {"bingnews": parse_bingnews_rss, "bing": parse_bing_sources, "ddg": parse_web_sources}
+_BACKEND_HEALTH = {
+    "bingnews": bingnews_page_health,
+    "bing": bing_page_health,
+    "ddg": search_page_health,
+}
+
+
+_BACKEND_FAILS: dict[str, int] = {}
+_DOWN_AFTER = 2
+
+
+def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[SourceItem]:
+    """按 SEARCH_BACKENDS（默认 bingnews,ddg）依次检索，返回首个非空来源列表。
+
+    失败返回空，不伪造。WEB_SEARCH_STATUS 记录最后尝试的后端与健康度，
+    `attempts` 保留整条链的轨迹，使"多后端全挂"与"真的没有结果"可区分。
+    同一后端连续 2 次抓取异常即熔断跳过（本机 DDG 整站 ConnectTimeout 时，
+    否则每条约 12-25s 白等，400 帖整轮会白白耗掉一小时）。
     """
     if not query:
         WEB_SEARCH_STATUS["last"] = "empty_query"
@@ -509,22 +656,44 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[So
     if web_fetch is None:
         try:
             import requests
-
-            def web_fetch(url, params, headers, timeout):
-                return requests.get(url, params=params, headers=headers, timeout=timeout).text
         except ImportError:
             WEB_SEARCH_STATUS["last"] = "no_requests"
             return []
-    try:
-        page = web_fetch(_DDG_URL, {"q": query}, _DDG_HDR, timeout)
-    except Exception as exc:  # noqa: BLE001 - 外部检索失败不中断主流程
-        WEB_SEARCH_STATUS["last"] = f"fetch_error({type(exc).__name__})"
-        return []
-    health = search_page_health(page)
-    WEB_SEARCH_STATUS["last"] = health
-    if health != "ok":
-        return []
-    return parse_web_sources(page)
+
+        def web_fetch(url, params, headers, timeout):
+            return requests.get(url, params=params, headers=headers, timeout=timeout).text
+
+    backends = [
+        b.strip().lower()
+        for b in os.getenv("SEARCH_BACKENDS", "bingnews,ddg").split(",")
+        if b.strip().lower() in _BACKEND_FETCH
+    ] or ["bingnews", "ddg"]
+    attempts: list[str] = []
+    for name in backends:
+        if _BACKEND_FAILS.get(name, 0) >= _DOWN_AFTER:
+            attempts.append(f"{name}:skipped_down")
+            WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name, attempts="; ".join(attempts))
+            continue
+        try:
+            page = _BACKEND_FETCH[name](query, web_fetch, timeout)
+        except Exception as exc:  # noqa: BLE001 - 外部检索失败不中断主流程
+            _BACKEND_FAILS[name] = _BACKEND_FAILS.get(name, 0) + 1
+            attempts.append(f"{name}:fetch_error({type(exc).__name__})")
+            WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name, attempts="; ".join(attempts))
+            continue
+        health = _BACKEND_HEALTH[name](page)
+        attempts.append(f"{name}:{health}")
+        items = _BACKEND_PARSE[name](page) if health == "ok" else []
+        if items or health == "ok":
+            _BACKEND_FAILS[name] = 0
+        WEB_SEARCH_STATUS.update(
+            last=health if items else attempts[-1],
+            backend=name,
+            attempts="; ".join(attempts),
+        )
+        if items:
+            return items
+    return []
 
 
 def web_search_urls(query: str, web_fetch=None, timeout: int = 25) -> list[str]:
