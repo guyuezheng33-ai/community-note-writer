@@ -84,8 +84,15 @@ _STOPWORDS = {
     "my", "me", "us", "them", "him", "who", "what", "when", "where", "why", "how",
     # 撇号所有格被切出来的残片（"DECEMBER'S" -> "DECEMBER", "S"）
     "s", "t", "re", "ve", "ll", "d",
+    # 2026-12-15：连词/副词/不定代词不是主张锚点，实测 "because/anything/see"
+    # 挤掉了 "black/guy" 这类真正的主体词。
+    "because", "since", "though", "although", "whether", "however", "therefore",
+    "instead", "anything", "something", "everything", "nothing", "someone",
+    "anyone", "everyone", "actually", "basically", "literally", "probably",
+    "maybe", "already", "still", "yet", "even", "ever", "never", "always",
+    "often", "sometimes", "again", "both", "each", "other", "another", "only",
+    "much", "many", "lot", "lots", "own", "same", "such", "see", "seen",
 }
-
 
 def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     """从帖文抽关键词作为检索 query（确定性，无模型参与）。
@@ -328,6 +335,9 @@ def normalize_numbers(text: str) -> str:
             value = float(raw.replace(",", ""))
         except ValueError:
             return raw
+        # 年份不是量级：2025 曾被归一成 "2 thousand"，把 query 的第一锚点毁掉。
+        if "," not in raw and "." not in raw and 1900 <= value <= 2099:
+            return raw
         for scale, name in _MAGNITUDES:
             if value >= scale:
                 scaled = f"{value / scale:.1f}".rstrip("0").rstrip(".")
@@ -349,6 +359,22 @@ def _is_all_caps(text: str, threshold: float = 0.6) -> bool:
     return sum(1 for c in letters if c.isupper()) / len(letters) >= threshold
 
 
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+|\bt\.co/\S+", re.IGNORECASE)
+_CONTRACTION_RE = re.compile(r"(?i)(?:n['’]t|['’](?:s|re|ve|ll|d|m))\b")
+
+
+def strip_links_and_handles(text: str) -> str:
+    """去掉 URL / @提及 / #号，保留话题词正文。
+
+    2026-12-15 实测：帖文尾部常带 `https://t.co/WFUFElLcAC`，旧实现把
+    "https"、"t"、"co" 和短码本体当成实词塞进 query（"…man doesn see https guy"），
+    Bing News 直接返回 0 条，模型只能报 NOT ENOUGH EVIDENCE。
+    """
+    out = _URL_RE.sub(" ", text or "")
+    out = re.sub(r"[@#](?=\w)", " ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
 def build_web_query(post_text: str, words: list[str] | None = None, max_words: int = 10) -> str:
     """主张优先的 web query：数字短语 → 引号断言 → 专有名词 → 词频兜底。
 
@@ -359,16 +385,19 @@ def build_web_query(post_text: str, words: list[str] | None = None, max_words: i
     这里把最独特的可核查主张（数字/量级短语、直接引语）放到 query 最前面。
 
     2026-12-15 修正：①数字先归一成 "4.2 billion" 再入 query（旧正则把数字整段
-    丢掉，导致强锚点丢失）；②全大写帖不再走"大写=专有名词"分支，改按词独特性。
+    丢掉，导致强锚点丢失）；②全大写帖不再走"大写=专有名词"分支，改按词独特性；
+    ③先剥 URL/短码再抽词（旧实现把 t.co 短码与 https 当关键词）；④收缩词还原
+    （doesn’t → does）；⑤单个首字母大写词降到骨架之后（句首 Love/Wrote 曾抢占前位）。
     """
-    text = normalize_numbers(post_text or "")
+    text = normalize_numbers(strip_links_and_handles(post_text or ""))
+    text = _CONTRACTION_RE.sub("", text)
     all_caps = _is_all_caps(post_text)
     ordered: list[str] = []
     seen: set[str] = set()
 
     def add(phrase: str, allow_num: bool = False) -> None:
         # 允许数字（含小数）开头的 token：金额/数量本身就是可核查主张。
-        for word in re.findall(r"\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_'-]*", phrase or ""):
+        for word in re.findall(r"\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_-]*", phrase or ""):
             key = word.lower()
             noise = key in _STOPWORDS or key in _EMPHASIS
             if allow_num and (key in _NUM_WORDS or key.replace(".", "", 1).isdigit()):
@@ -389,7 +418,7 @@ def build_web_query(post_text: str, words: list[str] | None = None, max_words: i
             if not seg.strip():
                 continue
             ws = [
-                w for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", seg)
+                w for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]*", seg)
                 if w.lower() not in _STOPWORDS and w.lower() not in _EMPHASIS
             ]
             if ws:
@@ -406,20 +435,31 @@ def build_web_query(post_text: str, words: list[str] | None = None, max_words: i
     for phrase in re.findall(r'["“]([^"”]{4,100})["”]', text):
         add(phrase)
 
-    # 3) 专有名词（含连续块：Multiple Sclerosis / Aaron Rodgers）。
+    # 3) 多词专有名词块（Multiple Sclerosis / Aaron Rodgers）：实体信号最强。
     #    全大写帖跳过本步：大写不再是实体信号，整句会被当成一个实体串。
     if not all_caps:
-        for phrase in re.findall(r"\b[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)*\b", text):
+        for phrase in re.findall(r"\b[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)+", text):
             add(phrase)
 
-    # 4) 主张骨架：每段前两个实词（全大写帖的主要通道）
-    for seg_words in segments()[:4]:
-        for w in seg_words[:2]:
+    # 4) 主张骨架：主句（首段）取前 5 个实词（主体+动作+受事），其余段落各取 2 个。
+    #    实测只取 2 个会把 "black guy" 这类受事丢掉，query 变成半句话。
+    segs = segments()
+    if segs:
+        for w in segs[0][:5]:
             add(w)
+        for seg_words in segs[1:3]:
+            for w in seg_words[:2]:
+                add(w)
 
-    # 5) 补位：长词优先（"PRINTING/COLLAPSE" 比 "MARKETS/TOMORROW" 更有辨识度）
+    # 5) 单个首字母大写词（NYPD/Snopes 这类实体，但也可能是句首的 Love/Wrote）：
+    #    放在骨架之后，避免句首虚词抢走 query 前几位。
+    if not all_caps:
+        for phrase in re.findall(r"\b[A-Z][\w'-]{2,}\b", text):
+            add(phrase)
+
+    # 6) 补位：长词优先（"PRINTING/COLLAPSE" 比 "MARKETS/TOMORROW" 更有辨识度）
     pool = words if words is not None else [
-        w for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]{2,}", text)
+        w for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", text)
         if w.lower() not in _STOPWORDS
     ]
     for w in sorted(pool, key=lambda x: (-len(x), x.lower())):
@@ -772,6 +812,17 @@ def research_urls(
     else:
         # 显式区分"检索服务降级"与"真的没结果"，避免静默误判为 query 问题。
         reasons.append(f"web_search empty (health={search_health})")
+        # 短查询兜底（2026-12-15）：10 词 query 在新闻库里可能过窄，取前 4 词再试一次。
+        # 只增不减：命中后仍走 HTTP 200 预检与 gate 逐条校验，判据零放宽。
+        if os.getenv("SHORT_QUERY_FALLBACK", "true").strip().lower() not in ("false", "0", "no"):
+            short_q = " ".join(web_query.split()[:4])
+            if len(short_q.split()) >= 2 and short_q != web_query:
+                extra = web_search_sources(short_q, web_fetch=web_fetch)
+                if extra:
+                    found_src.extend(extra)
+                    reasons.append(f"short_query ok({len(extra)})")
+                else:
+                    reasons.append("short_query empty")
 
     # 增量路径：带核查导向的第二条 query。2026-11-30 受控实验
     # （probe_factcheck_query.txt）显示 3/5 帖能补回 snopes/politifact 核查站，
