@@ -143,7 +143,7 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
         met = weeks_met(state, today)
         parts.append(f"eligibility: week {k}/{SCORING_WEEKS} · {w['count']}/{WEEK_TARGET} "
                      f"(met {met}/{SCORING_WEEKS}, need {WEEKS_NEEDED})")
-        # 服务端 cap×7 < 100 时，再怎么努力也凑不满本周 —— 报 CAPPED 而不是 BEHIND，
+        # 服务端 cap×7 < WEEK_TARGET 时，再怎么努力也凑不满本周 —— 报 CAPPED 而不是 BEHIND，
         # 免得把"物理上限"误读成"执行力不足"（2026-12-12：cap 5 -> 35/周）。
         if limit * 7 < WEEK_TARGET:
             parts.append(f"pace=CAPPED({limit * 7}/week max, not a discipline problem)")
@@ -151,7 +151,7 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
             parts.append(f"pace={pace_status(state, today)}")
         # 周线余量可观测性（2026-12-08）：cap×7−WEEK_TARGET 是每周能承受
         # 拒答/gate/候选不足波动的容错条数。纯展示，不改任何判据或 cap 值。
-        # 负余量已由下方 cap×7<100 专门预警覆盖，不在此重复显示。
+        # 负余量已由下方 cap×7<WEEK_TARGET 专门预警覆盖，不在此重复显示。
         if limit * 7 >= WEEK_TARGET:
             parts.append(f"week_headroom=+{limit * 7 - WEEK_TARGET}")
         if not eligibility_possible(state, today):
@@ -178,6 +178,6 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
         missing = sum(1 for w in weekly_progress(state, today)
                       if w["status"] != "done" and not w["met"])
         if missing:
-            need_per_day = -(-WEEK_TARGET // 7)  # ceil，目标仍是每周 100
+            need_per_day = -(-WEEK_TARGET // 7)  # ceil，目标仍是每周 WEEK_TARGET（=35）
             parts.append(f"weeks_left={missing} · target {need_per_day}/day to keep each week")
     return " | ".join(parts)

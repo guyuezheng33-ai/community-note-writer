@@ -83,6 +83,12 @@ def base_for(hr: float | None, total_notes: int, crnh_recent10: int = 0,
         return 10
     h = hr or 0.0
     if h < 0.05:
+        if hr is None:
+            # HR 未定义 ≠ HR=0：全部 note 都还是 pending 时官方 14d HR 没有分母，
+            # 服务端当日上限公式本身带 max(5, ...) 地板，所以这里按 5 估，
+            # 不按 round(300×0)=0。2026-12-15：21 条全 pending 时本地报 base 0/day
+            # 的吓人文案就是这条边界造成的（实际服务端仍放行了当天第 6 条）。
+            return 5
         return round(300 * max(hr_recent if hr_recent is not None else h, h))
     if h < 0.10:
         return round(15 + 700 * (h - 0.05))
