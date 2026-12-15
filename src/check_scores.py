@@ -59,12 +59,14 @@ def summarize(notes: list[dict]) -> str:
     pending = counts.get("needs_more_ratings", 0)
     other = total - crh - crnh - pending
     hr = (crh - crnh) / total if total else 0.0
-    base = quota_ramp.base_for(hr, total)
+    decided = crh + crnh
+    # 一条都没判定时，官方 HR 没有分母 —— 传 None 而不是 0.0，否则 base 会被算成
+    # round(300×0)=0，每天巡检都会报「base 0/day、35/周不可能」，与事实相反。
+    base = quota_ramp.base_for(hr if decided else None, total)
     # 双口径：保守口径用 /total（上面 hr）；官方 14d HR 会剔除"评分<10 且未定性"的
     # 年轻 pending，故其值介于保守口径与"仅已定性"之间。这里给出"仅已定性"上界
     # (CRH-CRNH)/(CRH+CRNH)，明确标注为上界而非官方精确值（精确值需逐条评分数，
     # notes_written 端点不返回）。用于判断"离解锁还有多远"的乐观参照。
-    decided = crh + crnh
     hr_decided = (crh - crnh) / decided if decided else 0.0
     parts = [
         f"{total} notes | CRH {crh} · CRNH {crnh} · pending {pending}"
@@ -72,7 +74,12 @@ def summarize(notes: list[dict]) -> str:
         f"hit rate {hr:+.1%} = (CRH-CRNH)/total",
         f"decided-only HR {hr_decided:+.1%} (official-style upper bound, excludes pending)"
         if decided else "decided-only HR n/a (no decided notes)",
-        f"implied base {base}/day ({'T<20 tier' if total < 20 else 'HR tier'})",
+        (
+            f"implied base {base}/day (T<20 tier)" if total < 20
+            else f"implied base {base}/day (HR tier"
+                 + ("" if decided else ", HR undefined: 0 decided -> server floor 5")
+                 + ")"
+        ),
     ]
     if base < quota_ramp.WEEKLY_TARGET_PER_DAY:
         # 2026-12-11 起官方周线 100 -> 35（=5/天），文案必须跟着走，
