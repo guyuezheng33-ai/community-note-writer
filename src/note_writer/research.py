@@ -74,6 +74,15 @@ _STOPWORDS = {
     "it", "its", "at", "as", "be", "been", "have", "has", "had", "do", "does", "did",
     # 纯修辞/强调词：对检索无信息量，且会挤占专有名词位置。
     "exclusive", "breaking", "urgent", "just", "now", "really", "very", "today",
+    # 2026-12-15：全大写帖走"每段前两个实词"通道后，助动词/方位词会顶掉真正
+    # 的主体+动作（实测 "FED WILL"、"INTO MARKETS"），这里补进虚词表。
+    "will", "would", "can", "could", "may", "might", "must", "shall", "should",
+    "into", "onto", "than", "then", "there", "here", "about", "over", "under",
+    "before", "after", "during", "while", "also", "more", "most", "some", "any",
+    "he", "she", "they", "we", "you", "i", "his", "her", "their", "our", "your",
+    "my", "me", "us", "them", "him", "who", "what", "when", "where", "why", "how",
+    # 撇号所有格被切出来的残片（"DECEMBER'S" -> "DECEMBER", "S"）
+    "s", "t", "re", "ve", "ll", "d",
 }
 
 
@@ -135,15 +144,25 @@ _AUTHORITATIVE_HOSTS = (
     "the-independent.com", "history.com", "npr.org", "nytimes.com",
     "washingtonpost.com", "theguardian.com", "wsj.com", "cnn.com",
     "iranwire.com", "gulf-insider.com", "middleeasteye.net", "aljazeera.com",
+    # 官方一手来源（2026-12-15 新增）：政策/数字类谣言最硬的证据是发布方原文，
+    # 实测纽约联储 operational details 页面直接给出"约 100 亿储备管理购债"，
+    # 而二手财经媒体只能给模糊表述。只影响排序（rank=1），不剔除任何来源。
+    "federalreserve.gov", "newyorkfed.org", "stlouisfed.org", "treasury.gov",
+    "bls.gov", "bea.gov", "sec.gov", "census.gov", "cdc.gov", "nih.gov",
+    "fda.gov", "who.int", "congress.gov", "whitehouse.gov", "state.gov",
+    "justice.gov", "dhs.gov", "uscis.gov", "ssa.gov", "imf.org", "oecd.org",
+    "ecb.europa.eu", "europa.eu", "gov.uk", "canada.ca", "nasa.gov", "noaa.gov",
     # wikipedia / britannica 是背景百科，真实回执里对应 Medium 而非 High，
     # 不列入优先组（仍会被引用，只是排序靠后）。
 )
 
 
 def source_rank(item: str | SourceItem) -> int:
-    """来源排序键：专业核查站 > 权威媒体 > 其他。仅排序，不剔除。
+    """来源排序键：专业核查站 > 权威媒体/官方一手 > 其他 > 党争评论站。仅排序，不剔除。
 
-    同时接受 URL 字符串和 SourceItem，便于直接作为 sorted() 的 key。
+    2026-12-15 新增第 4 档：Fed 帖修好检索后，来源列表里同时有 Snopes 专条、
+    federalreserve.gov 官方页和 ZeroHedge，模型却挑了 ZeroHedge（因为它的摘要
+    最贴帖文措辞）。CN 评分者对党争评论站是打折的，所以把它们排到"其他"之后。
     """
     url = item.url if isinstance(item, SourceItem) else item
     low = (url or "").lower()
@@ -157,7 +176,19 @@ def source_rank(item: str | SourceItem) -> int:
     for h in _AUTHORITATIVE_HOSTS:
         if host == h or host.endswith("." + h):
             return 1
+    for h in _OPINION_HOSTS:
+        if host == h or host.endswith("." + h):
+            return 3
     return 2
+
+
+_OPINION_HOSTS = (
+    # 党争倾向/鼓吹型站点：不是"假新闻"，但在 CN 里双方评分者都打折，
+    # 有核查站或官方原文可用时不应作为唯一或首选来源。
+    "zerohedge.com", "infowars.com", "thegatewaypundit.com", "breitbart.com",
+    "rt.com", "sputniknews.com", "naturalnews.com", "dailykos.com",
+    "mediamatters.org", "palmerreport.com", "occupydemocrats.com", "beforeitsnews.com",
+)
 
 
 def _unknown_domain(item: str | SourceItem) -> int:
@@ -237,6 +268,19 @@ def site_probe_query(web_query: str) -> str:
     return f"site:snopes.com OR site:politifact.com OR site:factcheck.org {web_query}"
 
 
+def official_probe_query(web_query: str) -> str:
+    """site: 限定官方一手来源（2026-12-15 新增）。
+
+    动机：Fed 帖的可核查主张是"明天注入 42 亿/224 亿支持包"，只有发布方原文
+    （纽约联储 operational details）能给出精确数字与口径（"储备管理"而非 QE）。
+    通用检索只召回盘前行情页，导致模型无来源支撑→正确拒答，但整条高质量帖被放弃。
+    与 site_probe_query 同样是**只增不减**的增量通道，命中后仍要过 HTTP 200 预检
+    与 gate 逐条校验，判据零放宽。
+    """
+    return (f"site:federalreserve.gov OR site:newyorkfed.org OR site:treasury.gov "
+            f"OR site:gov {web_query}")
+
+
 def is_external_source(url: str) -> bool:
     """是否是可引用的外部网页来源（过滤 X 站内短链/推文）。"""
     try:
@@ -260,6 +304,50 @@ _EMPHASIS = {
 } | set(_NUM_WORDS)
 
 
+_MAGNITUDES = (
+    (1_000_000_000_000, "trillion"),
+    (1_000_000_000, "billion"),
+    (1_000_000, "million"),
+    (1_000, "thousand"),
+)
+
+
+def normalize_numbers(text: str) -> str:
+    """把 4,200,000,000.00 / 1000000000 归一成 "4.2 billion"。
+
+    2026-12-15 实测教训：Fed 帖原文是 "$4,200,000,000.00 INTO THE MARKETS
+    TOMORROW"，旧 query 抽词正则只认字母开头，数字被整段丢掉，最终 query 变成
+    "INTO MARKETS TOMORROW AM ET BEFORE T SUPPORT PACKAGE FED"——全是泛词，
+    DDG 只召回一堆盘前行情页，模型因来源不支持而拒答。而帖子里唯一的强锚点
+    其实就是这个数。新闻写作习惯是 "4.2 billion"，按这个形态检索命中率高得多。
+    """
+    def repl(m: re.Match) -> str:
+        raw = m.group(0)
+        try:
+            value = float(raw.replace(",", ""))
+        except ValueError:
+            return raw
+        for scale, name in _MAGNITUDES:
+            if value >= scale:
+                scaled = f"{value / scale:.1f}".rstrip("0").rstrip(".")
+                return f"{scaled} {name}"
+        return raw
+
+    return re.sub(r"\b\d[\d,]*(?:\.\d+)?\b", repl, text or "")
+
+
+def _is_all_caps(text: str, threshold: float = 0.6) -> bool:
+    """帖文是否以全大写书写。
+
+    全大写时"大写字母=专有名词"这个信号失效（整句都会被匹配成实体块），
+    必须降级为按词的独特性排序，否则 query 会被一个超长实体串占满。
+    """
+    letters = [c for c in (text or "") if c.isalpha()]
+    if len(letters) < 20:
+        return False
+    return sum(1 for c in letters if c.isupper()) / len(letters) >= threshold
+
+
 def build_web_query(post_text: str, words: list[str] | None = None, max_words: int = 10) -> str:
     """主张优先的 web query：数字短语 → 引号断言 → 专有名词 → 词频兜底。
 
@@ -268,48 +356,75 @@ def build_web_query(post_text: str, words: list[str] | None = None, max_words: i
     和 wikihow 建楼梯页；MS "eight people walk again" 被抽成 "MS Multiple
     Sclerosis"，只返回通用复发页面。两者都因来源不支持纠错而拒答。
     这里把最独特的可核查主张（数字/量级短语、直接引语）放到 query 最前面。
+
+    2026-12-15 修正：①数字先归一成 "4.2 billion" 再入 query（旧正则把数字整段
+    丢掉，导致强锚点丢失）；②全大写帖不再走"大写=专有名词"分支，改按词独特性。
     """
-    text = post_text or ""
+    text = normalize_numbers(post_text or "")
+    all_caps = _is_all_caps(post_text)
     ordered: list[str] = []
     seen: set[str] = set()
 
-    def add(phrase: str, allow_num: bool = False) -> bool:
-        for word in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", phrase or ""):
+    def add(phrase: str, allow_num: bool = False) -> None:
+        # 允许数字（含小数）开头的 token：金额/数量本身就是可核查主张。
+        for word in re.findall(r"\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_'-]*", phrase or ""):
             key = word.lower()
             noise = key in _STOPWORDS or key in _EMPHASIS
-            if allow_num and key in _NUM_WORDS:
+            if allow_num and (key in _NUM_WORDS or key.replace(".", "", 1).isdigit()):
                 noise = key in _STOPWORDS
-            if noise or key in seen:
+            if noise or key in seen or len(ordered) >= max_words:
                 continue
             seen.add(key)
             ordered.append(word)
-            if len(ordered) >= max_words:
-                return True
-        return False
 
-    # 1) 数字/量级短语：最独特的可核查主张
-    num_alt = "|".join(re.escape(w) for w in sorted(_NUM_WORDS, key=len, reverse=True))
-    for phrase in re.findall(
-        rf"\b(?:\d+(?:[.,]\d+)?|{num_alt})\b[^.!?\n]{{0,50}}", text, re.IGNORECASE
+    def segments() -> list[list[str]]:
+        """按句子/换行切段，返回每段的实词序列（去掉修辞词与虚词）。
+
+        全大写帖里"每个词都是大写"，无法靠大小写找实体，但"每段最前面两个实词"
+        几乎总是 主体+动作（FED INJECT / WARSH ORDERED），这正是检索需要的骨架。
+        """
+        out: list[list[str]] = []
+        for seg in re.split(r"[.!?\n]+", text):
+            if not seg.strip():
+                continue
+            ws = [
+                w for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", seg)
+                if w.lower() not in _STOPWORDS and w.lower() not in _EMPHASIS
+            ]
+            if ws:
+                out.append(ws)
+        return out
+
+    # 1) 数字锚点：归一后的 "4.2 billion"，最独特的可核查主张
+    for mag in re.findall(
+        r"\b\d[\d,]*(?:\.\d+)?\s*(?:trillion|billion|million|thousand)\b", text, re.IGNORECASE
     ):
-        if add(phrase, allow_num=True):
-            return " ".join(ordered)
+        add(mag, allow_num=True)
+
     # 2) 直接引语：事件报道的核心断言
     for phrase in re.findall(r'["“]([^"”]{4,100})["”]', text):
-        if add(phrase):
-            return " ".join(ordered)
-    # 3) 专有名词（含连续块：Multiple Sclerosis / Aaron Rodgers）
-    for phrase in re.findall(r"\b[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)*\b", text):
-        if add(phrase):
-            return " ".join(ordered)
-    # 4) 词频兜底：无数字、无专有名词时保留旧路径
+        add(phrase)
+
+    # 3) 专有名词（含连续块：Multiple Sclerosis / Aaron Rodgers）。
+    #    全大写帖跳过本步：大写不再是实体信号，整句会被当成一个实体串。
+    if not all_caps:
+        for phrase in re.findall(r"\b[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)*\b", text):
+            add(phrase)
+
+    # 4) 主张骨架：每段前两个实词（全大写帖的主要通道）
+    for seg_words in segments()[:4]:
+        for w in seg_words[:2]:
+            add(w)
+
+    # 5) 补位：长词优先（"PRINTING/COLLAPSE" 比 "MARKETS/TOMORROW" 更有辨识度）
     pool = words if words is not None else [
         w for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]{2,}", text)
         if w.lower() not in _STOPWORDS
     ]
-    for w in sorted(pool, key=lambda x: x.lower()):
-        if add(w):
+    for w in sorted(pool, key=lambda x: (-len(x), x.lower())):
+        if len(ordered) >= max_words:
             break
+        add(w)
     return " ".join(ordered)
 
 
@@ -527,6 +642,19 @@ def research_urls(
                     found_src.append(s)
             reasons.append("site_probe done")
 
+        # 第四路：官方一手来源 site: 限定（2026-12-15）。政策/数字类主张只有
+        # 发布方原文能给出精确口径，与核查站互补。同样只增不减。
+        if os.getenv("OFFICIAL_PROBE_QUERY", "true").strip().lower() not in (
+            "false", "0", "no",
+        ):
+            oq = official_probe_query(web_query)
+            for s in web_search_sources(oq, web_fetch=web_fetch):
+                if s.url not in {x.url for x in found_src}:
+                    if rel_filter and not _is_relevant(s, web_query):
+                        continue
+                    found_src.append(s)
+            reasons.append("official_probe done")
+
     # 2026-12-01 P0：结构化多通道检索。web_fetch 注入表示测试隔离模式，不碰真实
     # 网络（保持旧单测语义）；provider_fetch 可单独注入以受控测试新通道。
     # 新增来源仍走下面的 HTTP 200 预检和 gate，判据零改动。
@@ -613,6 +741,8 @@ def research_urls(
         all_queries.append(fc_query)
         if os.getenv("SITE_PROBE_QUERY", "true").strip().lower() not in ("false", "0", "no"):
             all_queries.append(site_probe_query(web_query))
+        if os.getenv("OFFICIAL_PROBE_QUERY", "true").strip().lower() not in ("false", "0", "no"):
+            all_queries.append(official_probe_query(web_query))
     all_queries.extend(queries)
     return ResearchResult(
         urls=[s.url for s in found_src], queries=all_queries,
