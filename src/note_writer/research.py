@@ -269,6 +269,53 @@ def source_quality_counts(sources: list[SourceItem]) -> tuple[int, int, bool]:
     return fc, auth, (fc == 0 and auth == 0 and bool(sources))
 
 
+def _match_url(url: str) -> str:
+    """白名单比对用的规范形：去协议、去 query/hash、去尾斜杠、小写。"""
+    u = (url or "").strip()
+    low = u.lower()
+    for p in ("https://", "http://"):
+        if low.startswith(p):
+            u = u[len(p):]
+            break
+    u = u.split("#", 1)[0].split("?", 1)[0]
+    return u.rstrip("/").lower()
+
+
+def citable_url_set(result: "ResearchResult") -> set:
+    """note 里允许引用的 URL 白名单 = 实际注入给模型的检索来源。
+
+    2026-12-15 修正的关键点：旧的白名单是**整段 desc**，而 desc 含原帖正文。
+    于是「把帖文自带的 TikTok 链接抄进 note」会被判为合法引用，绕过了
+    drop_social_sources。帖文自带链接是谣言载体本身，不是证据，绝不能当来源。
+    """
+    return {_match_url(s.url) for s in (getattr(result, "sources", None) or []) if s.url}
+
+
+def non_citable_citations(note_text: str, result: "ResearchResult") -> list:
+    """返回 note 中被引用、但不可作为来源的 URL（空列表=合格）。
+
+    两类不可引用：
+      1. 不在注入来源白名单内 —— 包括从原帖正文抄来的链接、模型改写过 slug 的死链；
+      2. 命中 UGC/社媒主机 —— 即使被注入过也不许当权威来源引用
+         （drop_social_sources 已剔除，这里做下游兜底）。
+    只做判定，不做改写；改写/拒答由 write_note 决定。
+    """
+    allowed = citable_url_set(result)
+    bad = []
+    for url in _URL_RE.findall(note_text or ""):
+        if _match_url(url) not in allowed:
+            bad.append(url)
+            continue
+        try:
+            host = (urlparse(url).netloc or "").lower()
+        except ValueError:
+            bad.append(url)
+            continue
+        if any(host == h or host.endswith("." + h) for h in _SOCIAL_HOSTS):
+            bad.append(url)
+    return bad
+
+
 def site_probe_query(web_query: str) -> str:
     """site: 限定召回 query（只做增量补充）。2026-11-30 真实实验显示
     '+ fact check' 有 2/5 返回空，site 限定可再补一路核查站来源。

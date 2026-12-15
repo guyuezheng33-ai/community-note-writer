@@ -62,12 +62,16 @@ class TestUrlHallucinationRewrite(TestCase):
         rw.assert_called_once()
         self.assertEqual(result.note.note_text, rewritten)
 
-    def test_rewrite_still_fabricating_is_not_adopted(self):
+    def test_rewrite_still_fabricating_is_rejected_not_submitted(self):
+        """2026-12-15 契约变更：重写后仍引用非注入来源 —— 不再"保留原文"，
+        而是整条拒答。旧行为会把一条必然拿 Not Helpful 的 note 送到 X。
+        可引用白名单 = 注入的检索来源；帖文自带链接与死链都不算。"""
         first = "Not the US itself. " + BAD_URL
         rewritten = "Not the US itself. " + BAD_URL  # still fabricated
         result, rw = self._run(first, rewritten)
         rw.assert_called_once()
-        self.assertEqual(result.note.note_text, first)  # original kept
+        self.assertIsNone(result.note)
+        self.assertIn("non-citable", result.error or "")
 
     def test_verbatim_url_does_not_trigger_rewrite(self):
         first = "Not the US itself; about staff abroad. " + GOOD_URL
@@ -75,10 +79,29 @@ class TestUrlHallucinationRewrite(TestCase):
         rw.assert_not_called()
         self.assertEqual(result.note.note_text, first)
 
-    def test_rewrite_can_be_disabled(self):
+    def test_rewrite_can_be_disabled_but_citable_gate_still_holds(self):
+        """关掉"重写"不等于放开提交：不重写，但不可引用的 note 仍被拒。"""
         first = "Not the US itself. " + BAD_URL
         with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight",
                                           "URL_HALLUCINATION_REWRITE": "false"}), \
+             mock.patch("note_writer.research.research_urls", return_value=_research_result()), \
+             mock.patch.object(wn, "_get_prompt_for_note_writing", return_value="p"), \
+             mock.patch.object(wn, "_signal_context", return_value=("", "")), \
+             mock.patch.object(wn, "get_grok_search_json_response",
+                        return_value=_llm_response(first)), \
+             mock.patch("note_writer.llm_util.openweight_rewrite_fabricated_url") as rw:
+            result = wn.research_post_and_write_note(_post(), candidate_index=0)
+        rw.assert_not_called()
+        self.assertIsNone(result.note)
+        self.assertIn("non-citable", result.error or "")
+
+    def test_citable_gate_can_be_disabled_explicitly(self):
+        """CITABLE_SOURCES_GATE=false 时退回旧行为（保留原文，交给下游 gate）。
+        保留这个开关只为可控回滚，默认必须是开。"""
+        first = "Not the US itself. " + BAD_URL
+        with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight",
+                                          "URL_HALLUCINATION_REWRITE": "false",
+                                          "CITABLE_SOURCES_GATE": "false"}), \
              mock.patch("note_writer.research.research_urls", return_value=_research_result()), \
              mock.patch.object(wn, "_get_prompt_for_note_writing", return_value="p"), \
              mock.patch.object(wn, "_signal_context", return_value=("", "")), \
