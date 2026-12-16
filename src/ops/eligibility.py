@@ -23,7 +23,7 @@ cap 自检：DAILY_NOTE_CAP × 7 < 35 时永远凑不满周线（即 cap<5），
 """
 from datetime import UTC, date, datetime, timedelta
 
-from ops import quota_ramp
+from ops import quota_ramp, rolling_window
 from ops.quota import QuotaState, effective_cap, today_cap
 
 SCORING_START = date(2026, 12, 12)
@@ -124,6 +124,18 @@ def pace_status(state: QuotaState, now: datetime | date | None = None) -> str:
     return "BEHIND" if count < PACE_WARN_RATIO * expected else "OK"
 
 
+def daily_limit(state: QuotaState, today: date, cap: int | None = None) -> int:
+    """当天真实可放行条数（资格线预警的 ×7 基数）。
+
+    2026-12-16：窗口模式（WINDOW_QUOTA=1，默认开）下真正的物理上限是滚动 24h 的
+    10 条，不是日历日 `day_caps`——后者只是一次 403 时的瞬时快照，用它算 ×7 会把
+    「窗口内还能逐条放行」误报成 CAPPED(3×7=21)。见 ops/rolling_window.py。
+    """
+    if rolling_window.enabled():
+        return rolling_window.limit_from_env()
+    return today_cap(state, today.isoformat(), cap)
+
+
 def format_line(state: QuotaState, now: datetime | date | None = None,
                 cap: int | None = None) -> str:
     """main.py 每次 run 打印的一行资格状态。"""
@@ -132,8 +144,9 @@ def format_line(state: QuotaState, now: datetime | date | None = None,
     # 服务端 403 收紧的当日上限比本地 .env 更硬（2026-12-12 实测 server cap=5）：
     # cap×7 资格预警必须按"实际能放行多少"算，否则会把 35/周误报成 70/周。
     configured = effective_cap(cap)
-    limit = today_cap(state, today.isoformat(), cap)
-    server_bound = today.isoformat() in state.day_caps and limit < configured
+    limit = daily_limit(state, today, cap)
+    server_bound = (not rolling_window.enabled()
+                    and today.isoformat() in state.day_caps and limit < configured)
     parts = []
     if k is None:
         when = "starts 2026-12-12" if today < SCORING_START else "ended 2027-02-05"

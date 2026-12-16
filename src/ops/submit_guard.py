@@ -192,9 +192,23 @@ def halt_message(kind: str, status: int | None, streak: int) -> str:
             f"(last kind={kind}, status={status}). Stop for today; follow RUNBOOK 4.6.")
 
 
+def window_quota_message() -> str:
+    """滚动窗口额度用尽（2026-12-16 实测模型）。"""
+    return ("HALT window-quota: server refused submit with a daily-limit message. "
+            "Measured quota is 10 notes per ROLLING 24h (not per calendar day); "
+            "a slot frees each time an older submission ages out of the window. "
+            "This run stops WITHOUT writing a day halt, so a later run today can "
+            "continue once the window has room.")
+
+
 def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
-          cap: int | None = None) -> GuardDecision:
-    """调用方需持锁。记账 -> 降速 -> 必要时停机。返回本次决定，供日志与 RUN SUMMARY。"""
+          cap: int | None = None, window_mode: bool = False) -> GuardDecision:
+    """调用方需持锁。记账 -> 降速 -> 必要时停机。返回本次决定，供日志与 RUN SUMMARY。
+
+    window_mode=True（2026-12-16）：服务端额度按滚动 24h 窗口计算，quota 类 403
+    不再把 `day_caps[当天]` 收紧到已成功数（那会锁死当天剩余时间），也不落当天
+    halt；只停本轮，让窗口恢复后的下一轮继续。
+    """
     day = quota.utc_day(now)
     per_post = rej.kind in ("duplicate", "post_saturated", "media_ineligible")
     counts = not per_post
@@ -203,16 +217,23 @@ def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
     submitted_today = quota.daily_count(state, day)
     new_cap: int | None = None
     cooldown = 0.0
+    window_blocked = False
     if rej.kind == "quota":
-        # 服务端明确说额度用完：今天到此为止，上限收紧到已成功数。
-        new_cap = quota.tighten_day_cap(state, day, submitted_today)
+        if window_mode:
+            window_blocked = True
+        else:
+            # 服务端明确说额度用完：今天到此为止，上限收紧到已成功数。
+            new_cap = quota.tighten_day_cap(state, day, submitted_today)
     elif rej.kind == "rate_limited":
         # 限流：剩余额度减半 + 指数冷却。
         remaining = max(0, quota.today_cap(state, day, cap) - submitted_today)
         new_cap = quota.tighten_day_cap(state, day, submitted_today + remaining // 2)
         cooldown = min(300.0, cooldown_seconds() * (2 ** max(0, streak - 1)))
     halted, reason = False, ""
-    if rej.kind == "auth" or (counts and streak >= max_consecutive()):
+    if window_blocked:
+        halted = True
+        reason = window_quota_message()
+    elif rej.kind == "auth" or (counts and streak >= max_consecutive()):
         halted = True
         reason = halt_message(rej.kind, rej.status, streak)
         quota.halt_day(state, day, reason, rej.kind, rej.status, now)

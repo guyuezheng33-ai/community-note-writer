@@ -161,7 +161,7 @@ def week_lines(state: quota.QuotaState, today: date | None = None, cap: int | No
     days_left = (end - today).days + 1
     gap = max(0, eligibility.WEEK_TARGET - w["count"])
     need = math.ceil(gap / days_left) if gap else 0
-    limit = quota.today_cap(state, today.isoformat(), cap)
+    limit = eligibility.daily_limit(state, today, cap)
     reach = "" if need <= limit else f" · UNREACHABLE at today's cap {limit}"
     lines.append(f"WEEK {k}/{eligibility.SCORING_WEEKS} · {w['count']}/{eligibility.WEEK_TARGET} · "
                  f"gap {gap} · {days_left} day(s) left incl. today · need {need}/day{reach} · "

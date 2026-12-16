@@ -56,6 +56,7 @@ from ops import (
     post_age,
     post_filters,
     quota,
+    rolling_window,
     submit_guard,
     telemetry,
 )
@@ -69,6 +70,13 @@ dotenv.load_dotenv(os.path.join(_PROJECT_ROOT, ".env"))
 def _env_int(name: str, default: int) -> int:
     raw = os.getenv(name, "").strip()
     return int(raw) if raw else default
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("0", "false", "no", "off")
 
 
 # 2026-12-12：X 的 posts_eligible_for_notes 端点对 max_results 的硬上限是 100。
@@ -713,7 +721,8 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
     if not dry_run and ctx.get("allow_submit", True) and "state" in ctx:
         with ctx["lock"]:
             halted = ctx.get("halt_reason")
-            ok, why = (False, "halted") if halted else quota.can_submit(ctx["state"], post_id)
+            ok, why = (False, "halted") if halted else quota.can_submit(
+                ctx["state"], post_id, ignore_day_cap=bool(ctx.get("window_mode")))
         if not ok:
             reason = halted or why
             lines.append(f"\n*SKIPPED BEFORE DRAFTING*: {reason}\n")
@@ -781,7 +790,8 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
         if run_cap and int(ctx.get("run_submitted", 0)) >= run_cap:
             ok, reason = False, "run_note_cap"
         elif ctx.get("allow_submit", True):
-            ok, reason = quota.reserve(state, post_id)
+            ok, reason = quota.reserve(state, post_id,
+                                       ignore_day_cap=bool(ctx.get("window_mode")))
         else:
             ok, reason = True, "ok"
     if not ok:
@@ -812,7 +822,8 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
         rej = submit_guard.classify(detail)
         with lock:
             quota.release(state, post_id)
-            decision = submit_guard.apply(state, post_id, rej)
+            decision = submit_guard.apply(state, post_id, rej,
+                                          window_mode=bool(ctx.get("window_mode")))
             if decision.halted:
                 ctx["halt_reason"] = decision.halt_reason
             _persist_state(ctx)
@@ -932,6 +943,10 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     state = quota.load(_state_path())
     quota.prune(state)
     today = quota.utc_day()
+    # 2026-12-16：额度模型切成滚动 24h 窗口（实测 10/24h）。日历日 day_caps 不再
+    # 参与决策，否则一次 403 会把当天剩余额度整段锁死（12-16 只发 3 条的根因）。
+    window_mode = _env_flag("WINDOW_QUOTA", True)
+    win_times = rolling_window.load_submit_times(_log_path()) if window_mode else []
     ctx = {
         "run_id": run_id,
         "log_path": _log_path(),
@@ -941,6 +956,8 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         "lock": threading.Lock(),
         "candidates": candidates if candidates is not None else _env_int("N_CANDIDATES", 1),
         "allow_submit": True,
+        # 2026-12-16：服务端额度是滚动 24h 窗口（实测 10/24h），不是日历日。
+        "window_mode": window_mode,
         # admission 期官方 UrlValidity 逐链接查 HTTP 200；live 期容忍拒 bot 页面。
         "url_gate_mode": "admission" if test_mode else "live",
         # 改造一 + 改造二：域先验配置与闭环降权域，每个 run 读一次。
@@ -969,7 +986,13 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         _print_guard(state, test_mode)
         return
 
-    cap = quota.today_cap(state, today)
+    if window_mode:
+        # 日历日上限彻底不参与，cap 直接对齐「今天已发 + 滚动窗口剩余」。
+        cap = quota.daily_count(state, today) + rolling_window.remaining(win_times)
+        cap = min(cap, quota.today_cap(state, today, ignore_day_cap=True))
+        print(f"Quota mode: rolling 24h — {rolling_window.describe(win_times)}")
+    else:
+        cap = quota.today_cap(state, today)
     assumed_yield = float(os.getenv("EXPECTED_YIELD", "0.6") or 0.6)
     need = feed_target(cap, assumed_yield)
     fetch_n = need if num_posts is None else num_posts
@@ -1069,14 +1092,20 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         _print_guard(state, test_mode)
         return
     # Coverage-first Top-K：主指标是 CRH 总数，配额内把最有希望的帖子写满，
-    # 而不是 fetch 多少写多少。剩余名额 = 当日上限 - 已提交（UTC 日界）。
-    # today_cap = min(DAILY_NOTE_CAP, 服务端拒绝后收紧的当日上限)。
-    remaining = max(0, quota.today_cap(state, today) - quota.daily_count(state, today))
+    # 而不是 fetch 多少写多少。剩余名额 = cap - 已提交。
+    # window_mode 下 cap 已经等于「已发 + 滚动 24h 剩余」，所以两者同式。
+    remaining = max(0, cap - quota.daily_count(state, today))
     if remaining == 0:
         print("Daily quota exhausted; nothing to do this run.")
-        _log(ctx, "run", "-", decision="quota_exhausted", posts_fetched=before)
+        _log(ctx, "run", "-", decision="quota_exhausted", posts_fetched=before,
+             window_mode=window_mode,
+             window_remaining=rolling_window.remaining(win_times) if window_mode else None)
         print("\n=== RUN SUMMARY ===")
-        print(f"  Daily quota used: {quota.daily_count(state, today)}/{quota.today_cap(state, today)} (UTC)")
+        if window_mode:
+            print(f"  Day tally (UTC, informational only): {quota.daily_count(state, today)} today")
+            print(f"  {rolling_window.describe(win_times)}")
+        else:
+            print(f"  Daily quota used: {quota.daily_count(state, today)}/{cap} (UTC)")
         _print_guard(state, test_mode)
         return
     k_target = coverage_k(remaining, available=len(posts))
@@ -1197,6 +1226,10 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
               "(dry+submitted over processed; blocked/halted excluded)")
     print(f"Daily quota used: {quota.daily_count(state, today)}/{quota.today_cap(state, today)} (UTC)"
           + (f" · server-tightened cap today={state.day_caps[today]}" if today in state.day_caps else ""))
+    if window_mode:
+        # 真正的物理约束：滚动 24h 窗口（日历日口径仅供参考，day_caps 已不参与决策）。
+        print(f"Rolling window: {rolling_window.describe(win_times)}"
+              " (authoritative quota; day_caps not enforced)")
     print(eligibility.format_line(state))
     if not dry_run:
         quota.save(state, _state_path())
