@@ -800,12 +800,27 @@ _PROBE_HEADERS = {
 
 @lru_cache(maxsize=512)
 def url_is_200(url: str, timeout: int = 8) -> bool:
-    """检索层预检：只有真实 HTTP 200 才进入 prompt。异常一律判 False。"""
+    """检索层预检：只有真实 HTTP 200 才进入 prompt。异常一律判 False。
+
+    2026-12-16：改为 stream=True 且不读 body。requests 的 timeout 是"每次读之间
+    的最长间隔"，服务器只要持续滴字节就能把无上限的整页下载拖成事实上的挂死
+    （当天 08:00 那轮真的静默 30 分钟，只剩一条 Established 的 443 连接）。
+    这里只需要状态码，header 到手即可关闭，body 一个字节都不读。
+    """
     try:
         import requests
 
-        r = requests.get(url, timeout=timeout, allow_redirects=True, headers=_PROBE_HEADERS)
-        return r.status_code == 200
+        r = requests.get(
+            url,
+            timeout=(5, timeout),
+            allow_redirects=True,
+            headers=_PROBE_HEADERS,
+            stream=True,
+        )
+        try:
+            return r.status_code == 200
+        finally:
+            r.close()
     except Exception:  # noqa: BLE001 - DNS/TLS/timeout 等一律视为不可用
         return False
 
