@@ -94,11 +94,18 @@ def daily_count(state: QuotaState, day: str) -> int:
     return len(state.days.get(day, []))
 
 
-def today_cap(state: QuotaState, day: str | None = None, cap: int | None = None) -> int:
-    """当日真实可用上限 = min(配置 cap, 服务端拒绝后收紧的 day_caps[day])。"""
+def today_cap(state: QuotaState, day: str | None = None, cap: int | None = None,
+              ignore_day_cap: bool = False) -> int:
+    """当日真实可用上限 = min(配置 cap, 服务端拒绝后收紧的 day_caps[day])。
+
+    ignore_day_cap=True 供滚动窗口模式使用（2026-12-16）：服务端额度是 24h 滑动
+    窗口（详见 ops/rolling_window.py），`day_caps[day]` 记的是「某次 403 时已成功
+    条数」，用它压整日上限会把当天剩余额度全部锁死——这正是 12-16 只发 3 条的原因。
+    窗口模式下由 rolling_window 计算真实剩余，日历日上限不再参与。
+    """
     limit = effective_cap(cap)
     d = day or utc_day()
-    if d in state.day_caps:
+    if d in state.day_caps and not ignore_day_cap:
         limit = min(limit, max(0, int(state.day_caps[d])))
     return limit
 
@@ -108,10 +115,11 @@ def can_submit(
     post_id: str,
     now: datetime | None = None,
     cap: int | None = None,
+    ignore_day_cap: bool = False,
 ) -> tuple[bool, str]:
     """Pure decision: would submitting this post right now be allowed?"""
     day = utc_day(now)
-    limit = today_cap(state, day, cap)
+    limit = today_cap(state, day, cap, ignore_day_cap=ignore_day_cap)
     if post_id in state.seen:
         return False, "duplicate_post"
     if day in state.halts:
@@ -174,11 +182,12 @@ def reserve(
     post_id: str,
     now: datetime | None = None,
     cap: int | None = None,
+    ignore_day_cap: bool = False,
 ) -> tuple[bool, str]:
     """Atomically claim a slot (call while holding the caller's lock)."""
     if post_id in state.reserved:
         return False, "already_in_flight"
-    ok, reason = can_submit(state, post_id, now, cap)
+    ok, reason = can_submit(state, post_id, now, cap, ignore_day_cap=ignore_day_cap)
     if ok:
         state.reserved.append(post_id)
     return ok, reason

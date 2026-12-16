@@ -1,4 +1,5 @@
 """§4 每日守护：断线报警（带原因分类）、周进度表、计分期 test-mode 报警。"""
+import os
 import sys
 import unittest
 from datetime import UTC, date, datetime
@@ -85,6 +86,9 @@ class TestWeekLines(unittest.TestCase):
     def test_unreachable_flag(self):
         # 12-12 只交 2 条，今天 12-17（还剩 2 天），目标 35 → 还差 33，每天需 17 条，
         # 而 cap=15 < 17，故标记 UNREACHABLE。
+        # 2026-12-16：窗口模式下 limit 取滚动窗口上限（默认 10），要验日历日语义必须显式关闭。
+        os.environ["WINDOW_QUOTA"] = "0"
+        self.addCleanup(lambda: os.environ.pop("WINDOW_QUOTA", None))
         st = quota.QuotaState(days={"2026-12-12": ["x"] * 2})
         line = guard.week_lines(st, today=date(2026, 12, 17), cap=15)[0]
         self.assertIn("need 17/day", line)

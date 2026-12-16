@@ -5,6 +5,7 @@
   * 10/day（admission cap）× 8 周 → 每周 70，0 周达标，资格不可达
     —— 这正是「cap 不上调就永远凑不满周线」的反例。
 """
+import os
 import sys
 import unittest
 from datetime import UTC, date, datetime, timedelta
@@ -14,6 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ops import eligibility as el
 from ops.quota import QuotaState
+
+
+def _calendar_mode(test: unittest.TestCase) -> None:
+    """2026-12-16：默认额度模型已切成滚动 24h 窗口（WINDOW_QUOTA=1），窗口模式
+    下不再用 day_caps 推 cap×7。想验证旧日历日语义的用例必须显式关掉。"""
+    os.environ["WINDOW_QUOTA"] = "0"
+    test.addCleanup(lambda: os.environ.pop("WINDOW_QUOTA", None))
 
 
 def state_with_daily(rate: int, start: date, days: int) -> QuotaState:
@@ -123,10 +131,12 @@ class Alerts(unittest.TestCase):
         self.assertIn("met 2/8", line)
 
     def test_format_line_week_headroom_cap15(self):
+        _calendar_mode(self)
         line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=15)
         self.assertIn("week_headroom=+70", line)  # 15*7-35
 
     def test_format_line_no_headroom_below_line(self):
+        _calendar_mode(self)
         line = el.format_line(QuotaState(), datetime(2026, 12, 12, tzinfo=UTC), cap=4)
         self.assertNotIn("week_headroom", line)  # 负余量由 cap*7<35 预警覆盖
         self.assertIn("< 35", line)
@@ -139,6 +149,7 @@ class Alerts(unittest.TestCase):
         # 2026-12-12 实测：服务端第 6 条 403，cap 收紧到 5。
         # 2026-12-11 起周线 35：5/天 x7 = 35 恰好等于周线 → 余量 0，但不再报不可达。
         # 含义：每天都写满 5 条，一天都不能少。
+        _calendar_mode(self)
         st = QuotaState()
         st.day_caps["2026-12-12"] = 5
         line = el.format_line(st, datetime(2026, 12, 12, tzinfo=UTC), cap=10)
