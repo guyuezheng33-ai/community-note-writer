@@ -134,23 +134,37 @@ for ($r = 1; $r -le $MaxRounds; $r++) {
         $r, $st.window_used, $st.window_limit, $remaining, $st.aoe_week, $st.week_count, $st.week_target, `
         $st.pace_required_now, (Split-Path -Leaf $log))
 
-    $proc = Start-Process -FilePath $Py -ArgumentList $pyArgs -NoNewWindow -PassThru `
-        -RedirectStandardOutput $log -RedirectStandardError $errLog
-    # 必须先取一次 Handle：否则 WaitForExit(timeout) 之后 ExitCode 恒为空，
-    # 「exit -ne 0」永远成立，每次都在第 1 轮后误判失败退出（根目录旧脚本就有这个问题）。
-    $null = $proc.Handle
-    $finished = $proc.WaitForExit($hardCapMin * 60 * 1000)
-    if (-not $finished) {
-        Alert ("WATCHDOG: round {0} exceeded {1} min, killing pid {2}" -f $r, $hardCapMin, $proc.Id)
-        & taskkill /PID $proc.Id /T /F *> $null
-        $null = $proc.WaitForExit(20000)
-        $lockPath = Join-Path $Ops 'state.json.lock'
-        if (Test-Path -LiteralPath $lockPath) {
-            $lockRaw = Get-Content -LiteralPath $lockPath -Raw
-            if ($lockRaw -match ('pid=' + $proc.Id + '\b')) { Remove-Item -LiteralPath $lockPath -Force }
+    $launcher = Join-Path $Repo 'scripts\run_round_detached.py'
+    if (Test-Path -LiteralPath $launcher) {
+        # 走「无控制台」启动器：外部把本脚本所在控制台拆掉时，本脚本会被带走，
+        # 但这一轮 main.py 没有控制台，仍会跑完并提交（2026-12-16 三轮被杀的对策）。
+        $la = @($launcher, '--out', $log, '--err', $errLog, '--timeout', [string]($hardCapMin * 60), '--', $Py) + $pyArgs
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & $Py @la *> $null } finally { $ErrorActionPreference = $prevEap }
+        $exit = [int]$LASTEXITCODE
+        $finished = $true
+        if ($exit -eq 124) { Alert ("WATCHDOG: round {0} exceeded {1} min, killed by launcher" -f $r, $hardCapMin) }
+    } else {
+        # 离线测试用的假仓库没有 scripts\ 目录：走原来的同控制台路径。
+        $proc = Start-Process -FilePath $Py -ArgumentList $pyArgs -NoNewWindow -PassThru `
+            -RedirectStandardOutput $log -RedirectStandardError $errLog
+        # 必须先取一次 Handle：否则 WaitForExit(timeout) 之后 ExitCode 恒为空，
+        # 「exit -ne 0」永远成立，每次都在第 1 轮后误判失败退出（根目录旧脚本就有这个问题）。
+        $null = $proc.Handle
+        $finished = $proc.WaitForExit($hardCapMin * 60 * 1000)
+        if (-not $finished) {
+            Alert ("WATCHDOG: round {0} exceeded {1} min, killing pid {2}" -f $r, $hardCapMin, $proc.Id)
+            & taskkill /PID $proc.Id /T /F *> $null
+            $null = $proc.WaitForExit(20000)
+            $lockPath = Join-Path $Ops 'state.json.lock'
+            if (Test-Path -LiteralPath $lockPath) {
+                $lockRaw = Get-Content -LiteralPath $lockPath -Raw
+                if ($lockRaw -match ('pid=' + $proc.Id + '\b')) { Remove-Item -LiteralPath $lockPath -Force }
+            }
         }
+        $exit = if ($finished) { $proc.ExitCode } else { 124 }
     }
-    $exit = if ($finished) { $proc.ExitCode } else { 124 }
     $after = Get-Status
     $gained = [int]$after.week_count - [int]$st.week_count
     $tail = ''

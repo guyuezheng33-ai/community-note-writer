@@ -59,6 +59,11 @@ class TestRunFill(unittest.TestCase):
         (self.repo / "src" / "ops").mkdir(parents=True)
         (self.repo / "src" / "offline").mkdir(parents=True)
         (self.repo / "data" / "ops").mkdir(parents=True)
+        # 真实仓库里 scripts\run_round_detached.py 负责「无控制台」启动 main.py；
+        # 假仓库也要有它，否则跑的是 run_fill.ps1 里的兼容分支，测不到真实路径。
+        (self.repo / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts" / "run_round_detached.py",
+                     self.repo / "scripts" / "run_round_detached.py")
         (self.repo / ".env").write_text("TEST_MODE=false\nRUN_BUDGET_MINUTES=1\n", encoding="utf-8")
         (self.repo / "src" / "ops" / "slot_status.py").write_text(SLOT, encoding="utf-8")
         (self.repo / "src" / "ops" / "outcome_ledger.py").write_text(LEDGER, encoding="utf-8")
