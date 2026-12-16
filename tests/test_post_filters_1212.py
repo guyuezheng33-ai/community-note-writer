@@ -80,14 +80,14 @@ class NoteRequestFilterTest(unittest.TestCase):
 class ReachFilterTest(unittest.TestCase):
     def test_default_off(self):
         # 显式清掉可能由 .env 载入的全局值，测的是"未设置时不过滤"
-        with mock.patch.dict(os.environ, {"MIN_IMPRESSIONS": "0"}):
+        with mock.patch.dict(os.environ, {"MIN_IMPRESSIONS": "0", "MIN_IMPRESSIONS_PER_HOUR": "0"}):
             posts = [_post("1", impressions=10)]
             kept, dropped = post_filters.filter_reach(posts)
             self.assertEqual(len(kept), 1)
             self.assertEqual(dropped, 0)
 
     def test_floor_drops_low_reach_but_keeps_missing(self):
-        with mock.patch.dict(os.environ, {"MIN_IMPRESSIONS": "5000"}):
+        with mock.patch.dict(os.environ, {"MIN_IMPRESSIONS": "5000", "MIN_IMPRESSIONS_PER_HOUR": "0"}):
             posts = [_post("1", impressions=3000), _post("2", impressions=9000),
                      _post("3", impressions=None)]
             kept, dropped = post_filters.filter_reach(posts)
@@ -99,7 +99,7 @@ class ApplyAllTest(unittest.TestCase):
     def test_returns_pre_request_list_for_fallback(self):
         """全是 0-request 帖时，主流程要拿到语言+曝光通过的名单兜底。"""
         posts = [_post("1", n_sugg=0, lang="en"), _post("2", n_sugg=0, lang="ja")]
-        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0"}):
+        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0", "MIN_IMPRESSIONS_PER_HOUR": "0"}):
             kept, stats, pre_request = post_filters.apply_all(posts)
         self.assertEqual(kept, [])
         self.assertEqual([p.post.post_id for p in pre_request], ["1"])
@@ -110,7 +110,7 @@ class ApplyAllTest(unittest.TestCase):
         # 12-12 起门槛是 2：request=1 与 request=0 的 CRH 先验几乎相同（9.7% vs 10.1%），
         # 只有 >=2 才抬到 19.7%。
         posts = [_post("1", n_sugg=2), _post("2", n_sugg=1), _post("3", n_sugg=0)]
-        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0"}):
+        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0", "MIN_IMPRESSIONS_PER_HOUR": "0"}):
             kept, stats, _ = post_filters.apply_all(posts)
         self.assertEqual([p.post.post_id for p in kept], ["1"])
         self.assertEqual(stats["no_request"], 2)

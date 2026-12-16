@@ -340,31 +340,65 @@ def _request_bucket(p: PostWithContext) -> int:
 # 出现任意一条 CRH"（帖级），拥挤帖当然更容易被某个队命中，于是 req 4+ 被算成
 # 30.4% 并排到最前。但那只说明别人能命中，不说明我们那条会命中；帖子越挤，我们
 # 被挤到第 6 条以后（rk6 6.72% → rk8 3.54%）。
+# 2026-12-16 重算（口径改为「写入时帖龄 <=8h」的 note，即帖龄折扣生效后的实际池子）：
+#   k=1 → 6.55%(n=10,649)  k=2 → 9.66%(5,196)  k=3 → 10.31%(2,212)
+#   k=4 → 12.29%(659)      k>=5 → 10.47%(716)
+# 旧表（8.85/13.01/13.66/12.82）是全时龄混合的。同一 k 分层在 24-48h 老帖上只有
+# 4.94/5.25/2.96/3.10%——混表会让「24-48h 的 req=2 老帖」（真实 5.25%）在排序上
+# 压过「3-6h 的 req=1 新帖」（真实 8.45%），方向完全相反。故基线改成新鲜池，
+# 老帖的折扣在 _age_mult 里单独乘。k=3/4 两格 CI 交叉，取池化值附近。
 _TRUSTED_TRAFFIC_SIZE_EV = {
-    1: 0.0885,
-    2: 0.1301,
-    3: 0.1366,
-    4: 0.1282,
-    5: 0.1116,
-    6: 0.0885,
-    7: 0.0732,
-    8: 0.0595,
+    1: 0.0655,
+    2: 0.0966,
+    3: 0.1055,
+    4: 0.1076,
+    5: 0.1047,
+    6: 0.0950,
+    7: 0.0850,
+    8: 0.0750,
 }
+
+# (帖龄上限小时, 折扣)。数据：cn.db 2026-12 的 28,896 条 note，按写入时距发帖
+# 多久分桶的单条 CRH 率——0-1h 6.62% / 1-3h 8.45% / 3-6h 8.64% / 6-12h 7.90% /
+# 12-24h 5.81% / 24-48h 4.55% / 48h+ 3.73%，以 3-6h 为 1.00 归一。
+_AGE_EV_MULT = (
+    (1.0, 0.77),
+    (6.0, 1.00),
+    (12.0, 0.91),
+    (24.0, 0.67),
+    (48.0, 0.53),
+    (float("inf"), 0.43),
+)
+
+
+def _age_mult(p: PostWithContext) -> float:
+    """帖龄折扣；时间戳缺失按 1.0（不惩罚），与仓库其它守卫口径一致。"""
+    created = getattr(getattr(p, "post", None), "created_at", None)
+    if created is None:
+        return 1.0
+    moment = created if created.tzinfo is not None else created.replace(tzinfo=UTC)
+    hours = (datetime.now(UTC) - moment).total_seconds() / 3600.0
+    if hours < 0:
+        return 1.0
+    for limit, mult in _AGE_EV_MULT:
+        if hours <= limit:
+            return mult
+    return _AGE_EV_MULT[-1][1]
 
 
 def _expected_crh_bucket(p: PostWithContext) -> int:
-    """按「预计会多少人在这个帖上写 note」给出期望 CRH 千分比，作主排序键。
+    """期望 CRH 千分比 = 拥挤度基线 × 帖龄折扣，作主排序键。
 
     用 note-request 数作帖内最终 note 数的估计，并做两侧夹紧：
-      * req 0 与 1 都按 1 条（我们多半是唯一那条）：8.85%
-      * req >=8 按 8 条：5.95%（真实分布到 12 条时只有 3.27%，此处刻意保守，
-        不给"更差"额外加权，避免和供给/曝光信号互相打架）
+      * req 0 与 1 都按 1 条（我们多半是唯一那条）：6.55%
+      * req >=8 按 8 条：7.50%（保守，不给"更差"额外加权，避免和其它信号打架）
+    再乘帖龄折扣，避免把「老帖看起来肥」当成「我们那条能命中」。
     实测佐证：2026-12-15 17:05，按旧排序（req 降序）处理到的最前面两个帖
     req=12 / req=9 分别返回 403 post_saturated —— 池子里最挤的帖已被写满。
     """
     n = len(getattr(p, "note_request_suggestions", None) or [])
     k = min(max(n, 1), 8)
-    return round(_TRUSTED_TRAFFIC_SIZE_EV[k] * 1000)
+    return round(_TRUSTED_TRAFFIC_SIZE_EV[k] * _age_mult(p) * 1000)
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
