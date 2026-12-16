@@ -280,6 +280,50 @@ def save(state: QuotaState, path: str = DEFAULT_STATE_PATH) -> None:
 DEFAULT_LOCK_STALE_SECONDS = 6 * 3600
 
 
+def _lock_pid(lock: str) -> int:
+    """读出锁文件里记录的 pid；读不到或没有 pid= 字段时返回 0。"""
+    try:
+        with open(lock, encoding="utf-8") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return 0
+    for part in raw.replace(";", " ").split():
+        if part.startswith("pid="):
+            try:
+                return int(part[len("pid="):])
+            except ValueError:
+                return 0
+    return 0
+
+
+def _pid_alive(pid: int) -> bool:
+    """判断 pid 是否仍是一个存活进程。
+
+    只用来区分「持有锁的 run 还在」和「持有锁的 run 已经被杀掉」。保守原则：
+    任何不确定的情况都返回 True（当作还活着），否则会把正在跑的 run 的锁抢掉，
+    两个进程同时写 state.json 有同帖重复提交的风险。
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        # 87 = ERROR_INVALID_PARAMETER，即该 pid 不存在；其他错误码按“可能存在”处理。
+        return ctypes.get_last_error() != 87
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def acquire_run_lock(state_path: str, stale_seconds: int = DEFAULT_LOCK_STALE_SECONDS) -> tuple[bool, str]:
     """跨进程互斥：同一份 state.json 同时只允许一个 main.py 在跑。
 
@@ -295,7 +339,10 @@ def acquire_run_lock(state_path: str, stale_seconds: int = DEFAULT_LOCK_STALE_SE
         os.makedirs(parent, exist_ok=True)
     if os.path.isfile(lock):
         age = _time.time() - os.path.getmtime(lock)
-        if age < stale_seconds:
+        pid = _lock_pid(lock)
+        # pid 读不出来时按“还活着”处理，退回纯年龄判断。
+        holder_alive = _pid_alive(pid) if pid else True
+        if age < stale_seconds and holder_alive:
             try:
                 with open(lock, encoding="utf-8") as fh:
                     holder = fh.read().strip()
