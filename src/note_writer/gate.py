@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 
 from cnapi.xurl_util import run_xurl
-from note_writer.grounding import check_note_grounding
+from note_writer.grounding import check_doubt_only, check_note_grounding
 
 # 允许 URL 内含成对括号（维基/Ballotpedia 条目如 ..._(2026)），同时仍排除
 # markdown 的尾括号 `[text](url)`：括号内不允许空白或嵌套括号，裸 `)` 不入户。
@@ -258,6 +258,12 @@ def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
     n = count_chars(note_text)
     if n < 1 or n > 280:
         return GateResult(False, f"char count {n} outside 1..280", char_count=n)
+
+    doubt_on = os.getenv("DOUBT_GATE", "true").strip().lower() != "false"
+    if doubt_on:
+        d_ok, d_reason = check_doubt_only(note_text)
+        if not d_ok:
+            return GateResult(False, f"assertion gate: {d_reason}", char_count=n)
 
     g = check_note_grounding(note_text, context_text)
     if not g.ok:
