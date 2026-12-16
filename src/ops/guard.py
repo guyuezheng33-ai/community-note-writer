@@ -90,6 +90,9 @@ def classify_day(day: str, day_events: list[dict], state: quota.QuotaState) -> s
         return "ALL_REFUSED"
     if sub_dec.get("blocked"):
         return "QUOTA_EXHAUSTED"
+    if sub_dec.get("reserved") or sub_dec.get("reserve_dropped"):
+        # 2026-12-16 质量储备：领先资格线时低分 note 被有意不提交。
+        return "QUALITY_HELD"
     return "UNKNOWN"
 
 
