@@ -1,0 +1,187 @@
+﻿# scripts/run_fill.ps1 — 仓库内的无人值守跑批入口（2026-12-16）
+#
+# 为什么在仓库里：官方规则要求流水线完全自动化，且除「你 GitHub 仓库里开发的 agent」之外，
+# 任何人或外部 agent 不得逐条干预。根目录那份 run_fill.ps1 不在 git 里，code audit 看不到；
+# 跑批也一直由外部 agent 手动触发。本脚本 + scripts/register_task.ps1 把调度收进仓库。
+#
+# 每次被计划任务唤醒时做的事（最多 MaxRounds 轮）：
+#   1. live 预检（preflight_dec12.py --phase live）任何 FAIL → 写告警并退出，不跑批；
+#   2. 读滚动窗口与官方 AoE 周进度（src/ops/slot_status.py --json，只读）；
+#      当天停机 / 有运行锁 / 窗口已满 → 退出（窗口满时不拉 feed，不花 X API 额度）；
+#   3. 本轮最多提交 = 窗口剩余名额（MAX_NOTES_PER_RUN）；候选深度按剩余名额自适应；
+#   4. 跑 main.py（墙钟看门狗：超过 RUN_BUDGET_MINUTES+15 分钟强杀并清理自己的锁）；
+#   5. 本轮无进展 / 服务端限额 / 非零退出 → 停；
+#   6. 结束时只读拉一次逐条台账（outcome_ledger poll）。
+#
+# 纪律（写死）：不改 .env、不改 state.json、不删任何 note、不传 --resume-after-halt、
+# 不对单条帖/单条 note 做任何选择。遇到 403/429/HALT 只停，不重试、不绕过。
+#
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_fill.ps1            # 真实提交
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_fill.ps1 -DryRun    # 只起草不提交
+# 退出码：0 正常（含窗口已满/无进展）；2 TEST_MODE 不是 false；3 预检失败；1 未捕获错误。
+param(
+    [switch]$DryRun,
+    [int]$MaxRounds = 4,
+    [int]$Concurrency = 3,
+    # 与根目录旧脚本相同的两项覆盖（保持 12-16 之前的实际运行口径不变）
+    [string]$MinNoteRequests = '0',
+    [string]$ExpectedPostHitRate = '0.16',
+    # 仅供离线测试注入（tests/test_run_fill_script_1216.py）；日常运行不要传。
+    [string]$RepoRoot = '',
+    [string]$PythonExe = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$Repo = if ($RepoRoot) { $RepoRoot } else { Split-Path -Parent $PSScriptRoot }
+$Py = if ($PythonExe) { $PythonExe } else { Join-Path $Repo '.venv\Scripts\python.exe' }
+$Ops = Join-Path $Repo 'data\ops'
+$LogDir = Join-Path $Ops 'fill_logs'
+$AlertDir = Join-Path $Ops 'alerts'
+New-Item -ItemType Directory -Force -Path $LogDir, $AlertDir | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$runLog = Join-Path $LogDir ("fill_{0}.txt" -f $stamp)
+
+function Say([string]$msg) {
+    $line = "[{0}] {1}" -f (Get-Date -Format s), $msg
+    Write-Host $line
+    Add-Content -LiteralPath $runLog -Value $line -Encoding UTF8
+}
+
+function Alert([string]$msg) {
+    Say "ALERT $msg"
+    Add-Content -LiteralPath (Join-Path $AlertDir ("fill_{0}.txt" -f $stamp)) -Value ("[{0}] {1}" -f (Get-Date -Format s), $msg) -Encoding UTF8
+}
+
+trap {
+    Alert ("UNCAUGHT ERROR: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber)
+    exit 1
+}
+
+if (-not (Test-Path -LiteralPath $Py)) { Alert "venv python not found: $Py"; exit 3 }
+Set-Location -LiteralPath $Repo
+$env:PYTHONPATH = 'src'
+$env:PYTHONIOENCODING = 'utf-8'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONUNBUFFERED = '1'
+$env:MIN_NOTE_REQUESTS = $MinNoteRequests
+$env:EXPECTED_POST_HIT_RATE = $ExpectedPostHitRate
+
+# 只读 .env 里与调度有关的两个值（不修改 .env）
+$envText = Get-Content -LiteralPath (Join-Path $Repo '.env') -Raw -Encoding UTF8
+$testMode = [regex]::Match($envText, '(?m)^\s*TEST_MODE\s*=\s*(\S+)').Groups[1].Value
+$budgetMin = 100
+$bm = [regex]::Match($envText, '(?m)^\s*RUN_BUDGET_MINUTES\s*=\s*(\d+)')
+if ($bm.Success) { $budgetMin = [int]$bm.Groups[1].Value }
+$hardCapMin = [Math]::Max(10, $budgetMin + 15)
+
+if (-not $DryRun -and $testMode -ne 'false') {
+    Alert "TEST_MODE=$testMode in .env; live runner refuses to submit test-mode notes during the scoring period."
+    exit 2
+}
+
+function Invoke-Py([string[]]$PyArgs) {
+    # Windows PowerShell 5.1：原生命令写 stderr 在 EAP=Stop 下会被当成终止错误，这里局部放宽。
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Py @PyArgs 2>&1 | ForEach-Object { "$_" }
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+    } finally {
+        $ErrorActionPreference = $old
+    }
+}
+
+function Get-Status {
+    $r = Invoke-Py @('src\ops\slot_status.py', '--json')
+    $jsonLine = ($r.Text -split "`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
+    if (-not $jsonLine) { throw "slot_status produced no JSON: $($r.Text)" }
+    $s = $jsonLine | ConvertFrom-Json
+    $s | Add-Member -NotePropertyName exit_code -NotePropertyValue $r.Code -Force
+    return $s
+}
+
+Say ("start dryrun={0} max_rounds={1} concurrency={2} budget={3}m" -f $DryRun, $MaxRounds, $Concurrency, $budgetMin)
+
+# 1) live 预检：xurl / 凭据 / 模型路线 / 域表 / 停机 / 锁，任何 FAIL 都不跑
+if (-not $DryRun) {
+    $pre = Invoke-Py @('src\offline\preflight_dec12.py', '--phase', 'live', '--route', 'A')
+    if ($pre.Text -match 'FAIL=[1-9]') {
+        Alert ("PREFLIGHT FAILED (route A):`n{0}" -f $pre.Text)
+        exit 3
+    }
+}
+
+for ($r = 1; $r -le $MaxRounds; $r++) {
+    $st = Get-Status
+    foreach ($a in @($st.alerts)) { if ($a) { Alert $a } }
+    if ($st.halted_today) { Say "STOP: today has a server-rejection halt (RUNBOOK 4.6)."; break }
+    if ($st.lock_present) { Say "STOP: another main.py holds the run lock (RUNBOOK 4.8)."; break }
+    if (-not $DryRun -and [int]$st.window_remaining -le 0) {
+        Say ("STOP: rolling 24h window full {0}/{1}; next slot {2}. AoE week {3}: {4}/{5}." -f `
+            $st.window_used, $st.window_limit, $st.next_slot_utc, $st.aoe_week, $st.week_count, $st.week_target)
+        break
+    }
+    $remaining = [Math]::Max(1, [int]$st.window_remaining)
+    # 候选深度：剩余名额少时多一次纠错机会（N=3），多时退回 N=2 保吞吐（沿用 12-16 实测口径）
+    if ($remaining -le 3) { $env:N_CANDIDATES = '3' } else { $env:N_CANDIDATES = '2' }
+    $env:MAX_NOTES_PER_RUN = [string]$remaining
+    $log = Join-Path $LogDir ("fill_{0}_r{1}.log" -f $stamp, $r)
+    $errLog = "$log.err.txt"
+    $pyArgs = @('src\main.py', '--num-posts', '400', '--concurrency', [string]$Concurrency, '--report')
+    if ($DryRun) { $pyArgs += '--dry-run' }
+    Say ("round {0}: window {1}/{2}, remaining {3}, AoE week {4} {5}/{6} (pace line {7}) -> {8}" -f `
+        $r, $st.window_used, $st.window_limit, $remaining, $st.aoe_week, $st.week_count, $st.week_target, `
+        $st.pace_required_now, (Split-Path -Leaf $log))
+
+    $proc = Start-Process -FilePath $Py -ArgumentList $pyArgs -NoNewWindow -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError $errLog
+    # 必须先取一次 Handle：否则 WaitForExit(timeout) 之后 ExitCode 恒为空，
+    # 「exit -ne 0」永远成立，每次都在第 1 轮后误判失败退出（根目录旧脚本就有这个问题）。
+    $null = $proc.Handle
+    $finished = $proc.WaitForExit($hardCapMin * 60 * 1000)
+    if (-not $finished) {
+        Alert ("WATCHDOG: round {0} exceeded {1} min, killing pid {2}" -f $r, $hardCapMin, $proc.Id)
+        & taskkill /PID $proc.Id /T /F *> $null
+        $null = $proc.WaitForExit(20000)
+        $lockPath = Join-Path $Ops 'state.json.lock'
+        if (Test-Path -LiteralPath $lockPath) {
+            $lockRaw = Get-Content -LiteralPath $lockPath -Raw
+            if ($lockRaw -match ('pid=' + $proc.Id + '\b')) { Remove-Item -LiteralPath $lockPath -Force }
+        }
+    }
+    $exit = if ($finished) { $proc.ExitCode } else { 124 }
+    $after = Get-Status
+    $gained = [int]$after.week_count - [int]$st.week_count
+    $tail = ''
+    if (Test-Path -LiteralPath $log) { $tail = (Get-Content -LiteralPath $log -Tail 60 -Encoding UTF8) -join "`n" }
+
+    Say ("round {0}: exit={1} +{2} submitted -> AoE week {3}/{4}, window {5}/{6}" -f `
+        $r, $exit, $gained, $after.week_count, $after.week_target, $after.window_used, $after.window_limit)
+    if ($tail -match 'HALT ') { Alert "server-side HALT reported in round $r; see $log"; break }
+    if ($tail -match 'server_cap_reached|daily limit|rolling 24h window is full|429|rate limit') {
+        Say "STOP: server-side limit hit."
+        break
+    }
+    if ($exit -ne 0) { Alert "main.py exit=$exit in round $r; see $log"; break }
+    if ($DryRun) { break }
+    if ($gained -le 0) { Say "STOP: no progress this round (refusals/gates/no candidates)."; break }
+    if ([int]$after.window_remaining -le 0) { Say "STOP: window now full."; break }
+}
+
+$final = Get-Status
+Say ("END AoE week {0}: {1}/{2} (pace line {3}, {4}h left) · window {5}/{6} next {7} · weeks met {8}" -f `
+    $final.aoe_week, $final.week_count, $final.week_target, $final.pace_required_now, `
+    $final.hours_left_in_week, $final.window_used, $final.window_limit, $final.next_slot_utc, $final.weeks_met)
+$summary = [ordered]@{ ts = (Get-Date).ToUniversalTime().ToString('s') + 'Z'; dry_run = [bool]$DryRun;
+    aoe_week = $final.aoe_week; week_count = $final.week_count; window_used = $final.window_used;
+    weeks_met = $final.weeks_met; log = (Split-Path -Leaf $runLog) }
+Add-Content -LiteralPath (Join-Path $LogDir 'fill_summary.jsonl') -Value ($summary | ConvertTo-Json -Compress) -Encoding UTF8
+
+# 逐条台账快照（只读 GET + 本地追加）；失败不影响跑批结果
+if (-not $DryRun) {
+    $led = Invoke-Py @('src\ops\outcome_ledger.py', 'poll')
+    Set-Content -LiteralPath (Join-Path $LogDir ("ledger_{0}.txt" -f $stamp)) -Value $led.Text -Encoding UTF8
+    Say ("ledger poll exit={0}" -f $led.Code)
+}
+exit 0
