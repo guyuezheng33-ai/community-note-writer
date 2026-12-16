@@ -10,6 +10,7 @@
     新 note 挂上去很难再被看到。改为按"曝光/小时"（增速）排序；带媒体不再优先，
     因为 AI Writer 需 100+ Writing Impact 才有媒体 note 资格，我们是 0。
 """
+
 from __future__ import annotations
 
 import unittest
@@ -44,12 +45,30 @@ def _with_photo(ctx):
 
 
 class RankRecencyTest(unittest.TestCase):
-    def test_same_score_newer_first(self):
-        old = _ctx(600, 1)
-        new = _ctx(30, 1)
-        ordered = _rank_posts([old, new])
-        self.assertIs(ordered[0], new)
-        self.assertIs(ordered[1], old)
+    def test_peak_age_band_is_three_to_six_hours(self):
+        """2026-12-16：新鲜度不是"越新越好"。
+
+        cn.db 2026-12 的 28,896 条 note 按写入时距发帖时长分桶，单条 CRH 率为
+        0-1h 6.62% / 1-3h 8.45% / 3-6h 8.64% / 6-12h 7.90% / 12-24h 5.81% /
+        24-48h 4.55%。峰值在 3-6h：0-1h 的帖还没形成"该不该有 note"的共识。
+        因此文档内的排序契约是「1-6h 平台最高，6-12h 次之，0-1h 再低，12h 以后
+        明显下滑」。
+        """
+        from main import _expected_crh_bucket
+
+        def ev(hours):
+            return _expected_crh_bucket(_ctx(int(hours * 60), 1))
+
+        self.assertEqual(ev(4), ev(2))  # 1-6h 同一平台
+        self.assertGreater(ev(4), ev(8))
+        self.assertGreater(ev(8), ev(0.5))
+        self.assertGreater(ev(0.5), ev(18))
+
+    def test_same_score_closer_to_peak_wins(self):
+        peak = _ctx(240, 1)  # 4h
+        stale = _ctx(900, 1)  # 15h
+        ordered = _rank_posts([stale, peak])
+        self.assertIs(ordered[0], peak)
 
     def test_request_bucket_beats_recency(self):
         # 2026-12-14 三改：request>=2 的帖先处理。calibration 显示 request 0 与 1
@@ -80,16 +99,19 @@ class RankRecencyTest(unittest.TestCase):
         ordered = _rank_posts([huge_reach_no_request, rich_request_small])
         self.assertIs(ordered[0], rich_request_small)
 
-    def test_reach_outranks_velocity(self):
-        # 2026-12-14 四改核心契约：绝对曝光压过增速。
-        # 依据：全库 85% 的 note 从不被判定，判定率取决于有多少人真正看到；
-        # 老帖增速低但曝光高，仍会持续被评分者看到。
-        old_but_huge = _ctx(1800, 1)   # 30h，增速低
+    def test_age_band_beats_absolute_reach(self):
+        """2026-12-16 契约变更：帖龄折扣进主键，绝对曝光降到次级。
+
+        旧契约（12-14）认为"老帖增速低但曝光高，仍会持续被评分者看到"。但
+        28,896 条 12 月 note 的实测是：30h 老帖写入的单条 CRH 率 4.55%，而 2-6h
+        新帖是 8.45%-8.64%——高曝光救不回帖龄。曝光/增速仍在同帖龄带内分先后。
+        """
+        old_but_huge = _ctx(1800, 1)  # 30h
         old_but_huge.post.engagement = {"impression_count": 5000000}
-        fresh_but_small = _ctx(120, 1)  # 2h，增速高
+        fresh_but_small = _ctx(240, 1)  # 4h
         fresh_but_small.post.engagement = {"impression_count": 200000}
         ordered = _rank_posts([fresh_but_small, old_but_huge])
-        self.assertIs(ordered[0], old_but_huge)
+        self.assertIs(ordered[0], fresh_but_small)
 
     def test_media_no_longer_wins(self):
         # 2026-12-14 二改：带媒体不再优先（我们无媒体 note 资格）。
@@ -101,7 +123,7 @@ class RankRecencyTest(unittest.TestCase):
 
     def test_same_reach_younger_post_wins(self):
         # 绝对曝光相同，但年轻帖的增速更高 → 它还在传播，应排前面
-        older = _ctx(720, 0)   # 12h
+        older = _ctx(720, 0)  # 12h
         younger = _ctx(120, 0)  # 2h
         for p in (older, younger):
             p.post.engagement = {"impression_count": 1000000}
@@ -110,10 +132,14 @@ class RankRecencyTest(unittest.TestCase):
 
     def test_missing_created_at_does_not_crash(self):
         # created_at 在 Post 里是必填，这里是防御性分支：外部传入 duck-typed 对象。
+        # 无时间戳按 1.0 折扣（不惩罚），所以它会排在 0-1h 档的帖前面——只断言
+        # 不崩且都还在结果里，不对这种脏数据锁死次序。
         orphan = FakeCtx(SimpleNamespace(created_at=None), [])
         fresh = _ctx(10, 0)
         ordered = _rank_posts([orphan, fresh])
-        self.assertIs(ordered[0], fresh)
+        self.assertEqual(len(ordered), 2)
+        self.assertIn(orphan, ordered)
+        self.assertIn(fresh, ordered)
 
     def test_reach_beats_recency_within_same_score(self):
         # 同 request 数时，曝光高的帖排前面（有评分才可能 CRH）

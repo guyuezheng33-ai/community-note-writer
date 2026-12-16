@@ -22,7 +22,9 @@
    官方 tips：note 要有评分才可能到 CRH，而评分来自帖被人看到。曝光过低的
    帖基本攒不到评分。
 """
+
 import os
+from datetime import UTC, datetime
 
 
 def _env_int(name: str, default: int) -> int:
@@ -74,16 +76,48 @@ def _impressions(p) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def _impressions_per_hour(p) -> float | None:
+    """曝光速度。绝对曝光对「刚发出去的帖」是系统性惩罚：帖龄 3h 的爆款
+    绝对曝光只有 10 万量级，但它 6h 后必然超过 30 万。用速度口径才能把
+    这类帖放进候选池。时间戳缺失返回 None（交由调用方按"不惩罚"处理）。
+    """
+    v = _impressions(p)
+    created = getattr(getattr(p, "post", None), "created_at", None)
+    if v is None or created is None:
+        return None
+    moment = created if created.tzinfo is not None else created.replace(tzinfo=UTC)
+    hours = (datetime.now(UTC) - moment).total_seconds() / 3600.0
+    if hours <= 0:
+        return None
+    return v / hours
+
+
 def filter_reach(posts: list) -> tuple[list, int]:
+    """绝对曝光（MIN_IMPRESSIONS）或曝光速度（MIN_IMPRESSIONS_PER_HOUR）任一达标即保留。
+
+    2026-12-16：只留绝对口径时，帖龄 <=12h 的实时 feed 400 条里只有 24 条过关，
+    而这 24 条里大半是 10-12h 的旧帖；按 28,896 条 12 月真实 note 统计，写入
+    时延 3-6h 的单条 CRH 率 8.64%，24-48h 只有 4.55%。绝对门槛等于把我们
+    永久推向低命中区间，因此加一条速度口径放新鲜爆款进来。
+    指标缺失仍不惩罚（否则 API 少给一个字段就会清空整批）。
+    """
     floor = _env_int("MIN_IMPRESSIONS", 0)
-    if floor <= 0:
+    ph_floor = _env_int("MIN_IMPRESSIONS_PER_HOUR", 0)
+    if floor <= 0 and ph_floor <= 0:
         return posts, 0
     kept = []
     for p in posts:
         v = _impressions(p)
-        # 指标缺失不惩罚（否则 API 少给一个字段就会清空整批）
-        if v is None or v >= floor:
+        if v is None:
             kept.append(p)
+            continue
+        if floor > 0 and v >= floor:
+            kept.append(p)
+            continue
+        if ph_floor > 0:
+            rate = _impressions_per_hour(p)
+            if rate is None or rate >= ph_floor:
+                kept.append(p)
     return kept, len(posts) - len(kept)
 
 
