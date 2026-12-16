@@ -83,6 +83,38 @@ class TestRunLock(unittest.TestCase):
             self.assertTrue(quota.acquire_run_lock(sp)[0])
             quota.release_run_lock(sp)
 
+    def test_lock_from_dead_pid_is_taken_over_at_once(self):
+        """进程被杀后留下的锁(年龄很小但 pid 已不存在)应立即被接管,而不是等 6 小时。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = os.path.join(tmp, "state.json")
+            with open(sp + ".lock", "w", encoding="utf-8") as fh:
+                fh.write("pid=999999999 utc=2026-12-16T13:09:30Z")
+            ok, why = quota.acquire_run_lock(sp)
+            self.assertTrue(ok, why)
+            quota.release_run_lock(sp)
+
+    def test_lock_from_live_pid_is_respected(self):
+        """持有锁的进程还活着时,即使锁很新也必须拒绝,避免两个 run 同时写 state。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = os.path.join(tmp, "state.json")
+            with open(sp + ".lock", "w", encoding="utf-8") as fh:
+                fh.write(f"pid={os.getpid()} utc=now")
+            ok, why = quota.acquire_run_lock(sp)
+            self.assertFalse(ok)
+            self.assertIn("another run", why)
+
+    def test_lock_without_pid_field_falls_back_to_age(self):
+        """锁文件里没有 pid 时按年龄判断,不能因为读不到 pid 就抢锁。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = os.path.join(tmp, "state.json")
+            with open(sp + ".lock", "w", encoding="utf-8") as fh:
+                fh.write("locked")
+            self.assertFalse(quota.acquire_run_lock(sp)[0])
+            old = time.time() - 7 * 3600
+            os.utime(sp + ".lock", (old, old))
+            self.assertTrue(quota.acquire_run_lock(sp)[0])
+            quota.release_run_lock(sp)
+
     def test_main_refuses_when_locked(self):
         with tempfile.TemporaryDirectory() as tmp:
             sp = os.path.join(tmp, "state.json")
