@@ -113,6 +113,47 @@ def _is_hard(raw_num: str, unit: str | None, is_pct: bool) -> bool:
     return v >= 1000               # 大额计数：编造成本最高
 
 
+_DOUBT_RE = re.compile(
+    r"(?i)\b(?:"
+    r"remain(?:s|ed)?\s+(?:unverified|unconfirmed|unclear|unproven|disputed)|"
+    r"cannot\s+be\s+(?:verified|confirmed|established|substantiated)|"
+    r"could\s+not\s+be\s+(?:verified|confirmed|established|substantiated)|"
+    r"no\s+evidence|no\s+proof|"
+    r"not\s+(?:been\s+)?(?:established|verified|confirmed|substantiated)|"
+    r"unsubstantiated|unconfirmed|"
+    r"unclear\s+whether|"
+    r"it\s+is\s+not\s+clear"
+    r")\b"
+)
+
+# 事实锚点：具体年份、可核数字、引号内的原文。doubt-only 判定只在这三者
+# 都不存在时才成立——这样「已证伪 + 给出实际事实」的 note 不会被误杀。
+_FACT_ANCHOR_RE = re.compile(
+    r"\b(?:19|20)\d{2}\b"          # 年份
+    r"|\b\d+(?:[.,]\d+)?\s*(?:%|percent|million|billion|thousand|hours?|days?)\b"
+    r"|\b\d{2,}\b"                  # ≥两位的计数
+    r"|\"[^\"]{4,}\""               # 引号内原文
+    r"|“[^”]{4,}”"
+)
+
+
+def check_doubt_only(note_text: str) -> tuple[bool, str]:
+    """拒绝「只到未证实」型 note：全篇只说对方未证实，却不给实际事实。
+
+    2026-12-17 实测（8 条 pending note 逐条打开来源核对）：只写
+    「remain unverified / cannot be confirmed / no evidence」的 note 与
+    「实际情况是 X」的 note 相比，前者没有任何可判 helpful 的内容——评分者
+    要的是纠正，不是存疑。判据刻意保守：命中疑词**且**全篇无任何事实锚点
+    （年份 / 数字 / 引号原文）才拦，避免误杀「已证伪并给出实际事实」的 note。
+    """
+    text = _URL_RE.sub(" ", note_text or "")
+    if not _DOUBT_RE.search(text):
+        return True, "ok"
+    if _FACT_ANCHOR_RE.search(text):
+        return True, "ok (doubt with fact anchor)"
+    return False, "doubt-only note: states the claim is unverified without saying what is true"
+
+
 def check_note_grounding(note_text: str, context_text: str | None) -> GroundingResult:
     """返回 note 数字是否可接地。
 
