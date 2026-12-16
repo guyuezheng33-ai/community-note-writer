@@ -53,6 +53,7 @@ from ops import (
     author_signal,
     eligibility,
     guard,
+    pace,
     post_age,
     post_filters,
     quota,
@@ -781,6 +782,108 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
             quota.mark_attempted(ctx["state"], post_id)
         return ("skip", zero_req)
 
+    # 2026-12-16 质量储备（QUALITY_RESERVE，见 _reserve_hold）：低于质量线的 note 现在
+    # 交不交由 pace.low_claim_release 决定（slack 上限：落后节奏线才交；tight 上限：只在
+    # 周末补位窗口内交）。不交的先放进本轮储备，轮末再判一次。
+    hold = _reserve_hold(ctx, g)
+    if hold:
+        with ctx["lock"]:
+            ctx.setdefault("reserve", []).append(
+                {"post": post, "note": note, "g": g, "lines": lines})
+        lines.append(f"\n*HELD IN QUALITY RESERVE*: {hold}\n")
+        print("".join(lines) + "\n")
+        _log(ctx, "submit", post_id, decision="reserved", reason=hold,
+             claim_score=g.claim_opinion_score)
+        return ("reserved", hold)
+
+    return _submit_one(post, note, g, ctx, test_mode, lines)
+
+
+def _reserve_bar() -> float:
+    """质量线：默认取 MIN_CLAIM_SCORE（当前 .env 为 0.0）；RESERVE_CLAIM_BAR 可单独覆盖。"""
+    raw = os.getenv("RESERVE_CLAIM_BAR", "").strip()
+    try:
+        return float(raw) if raw else min_claim_score()
+    except ValueError:
+        return min_claim_score()
+
+
+def _reserve_hold(ctx, g) -> str | None:
+    """返回 None = 现在就提交；返回原因字符串 = 放进本轮质量储备。
+
+    依据：官方 API 文档"claim_opinion_score 越高，CRH 概率越高、CRNH 概率越低"；
+    本账号 114 条 test-mode 回执里 claim>=0 的 15/15 为 ClaimOpinion High，
+    [-1,0) 2/14，<-1 0/14。计分期 30 条 live note 有 17 条 claim<0，唯一 CRNH 的
+    claim 是 -1.49。低分 note 增加 CRNH 风险（NH_5>=3 → 官方写作上限直接掉到 5），
+    稀释命中率（HR 决定写作上限），还会在 CRH 同分时输掉"提交更少"的 tie-break。
+
+    fail-open：开关关闭、未接入节奏数据、计分期外、claim 达线时一律返回 None
+    （与 2026-12-16 之前的行为完全相同）；其余情况由 pace.low_claim_release 决定。
+    闸门判据一律不动。
+    """
+    if not ctx.get("reserve_on"):
+        return None
+    score = getattr(g, "claim_opinion_score", None)
+    bar = ctx.get("reserve_bar", _reserve_bar())
+    if score is not None and score >= bar:
+        return None
+    week_pace = ctx.get("pace")
+    if week_pace is None or week_pace.week is None:
+        return None
+    decision = _release_decision(ctx)
+    if decision.release:
+        return None
+    shown = "n/a" if score is None else f"{score:.3f}"
+    return f"claim {shown} < bar {bar:.2f}; {decision.reason}"
+
+
+def _release_decision(ctx) -> "pace.ReleaseDecision":
+    """低分 note 此刻能不能交：按写作上限分 slack / tight 两种局面（见 pace.low_claim_release）。"""
+    with ctx["lock"]:
+        extra = int(ctx.get("run_submitted", 0))
+    limit = int(ctx.get("window_limit") or rolling_window.limit_from_env())
+    remaining0 = ctx.get("window_remaining0")
+    if remaining0 is None:
+        remaining0 = limit
+    return pace.low_claim_release(ctx["pace"], extra, limit, int(remaining0), ctx.get("now"))
+
+
+def _flush_reserve(ctx, test_mode: bool) -> list[tuple]:
+    """轮末：按 claim 从高到低逐条重判 pace.low_claim_release，放行的补交，其余标记 attempted。"""
+    with ctx["lock"]:
+        reserve = list(ctx.get("reserve") or [])
+        ctx["reserve"] = []
+    if not reserve:
+        return []
+    week_pace = ctx.get("pace")
+    outcomes: list[tuple] = []
+    reserve.sort(key=lambda c: (c["g"].claim_opinion_score
+                                if c["g"].claim_opinion_score is not None else float("-inf")),
+                 reverse=True)
+    for cand in reserve:
+        if ctx.get("halt_reason"):
+            # 本轮已因服务端拒绝停下（含滚动窗口 403）：剩余储备不提交、也不标记
+            # attempted，下一轮可以重新起草。
+            break
+        decision = _release_decision(ctx) if week_pace is not None and week_pace.week is not None \
+            else pace.ReleaseDecision(True, "off", "no pace data")
+        if decision.release:
+            cand["lines"].append(f"\n*RELEASED FROM QUALITY RESERVE* ({decision.reason})\n")
+            outcomes.append(_submit_one(cand["post"], cand["note"], cand["g"], ctx, test_mode,
+                                        cand["lines"]))
+        else:
+            pid = cand["post"].post.post_id
+            _log(ctx, "submit", pid, decision="reserve_dropped",
+                 reason=f"end of run: {decision.reason}",
+                 claim_score=cand["g"].claim_opinion_score)
+            with ctx["lock"]:
+                quota.mark_attempted(ctx["state"], pid)
+    return outcomes
+
+
+def _submit_one(post: PostWithContext, note, g, ctx, test_mode: bool, lines: list[str]):
+    """reserve → submit → commit/拒绝记账。_worker 与储备补交共用同一条提交路径。"""
+    post_id = post.post.post_id
     # Reserve under the lock so concurrent workers cannot both pass the cap.
     state, lock = ctx["state"], ctx["lock"]
     run_cap = int(ctx.get("run_cap") or 0)
@@ -916,6 +1019,18 @@ def _print_guard(state: quota.QuotaState, test_mode: bool) -> None:
         print(f"  {line}")
     for line in guard.week_lines(state):
         print(f"  {line}")
+    # 2026-12-16：官方按 AoE（UTC-12）切周。上面的 WEEK 行按 UTC 日期切周，W1 会多算
+    # 12-12 00:00–12:00 UTC 的资格轮 note（本账号多算 5 条）。资格线以下面这行为准。
+    try:
+        times = rolling_window.load_submit_times(_log_path())
+        week_pace = pace.snapshot(_log_path())
+        lim = pace.effective_limit(times, state.rejections)
+        print(f"  {week_pace.line(rolling_window.describe(times, limit=lim))}")
+        print("  (WEEK/eligibility lines above count UTC days; the official weekly line is WEEK-AoE)")
+        for line in pace.alert_lines(week_pace, lim, rolling_window.remaining(times, limit=lim)):
+            print(f"  {line}")
+    except Exception as exc:  # noqa: BLE001 - 守护行失败不得中断收尾
+        print(f"  ALERT PACE_UNAVAILABLE: {type(exc).__name__}: {str(exc)[:120]}")
 
 
 def main(num_posts=None, dry_run=False, concurrency=1, test_mode=True,
@@ -947,6 +1062,11 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     # 参与决策，否则一次 403 会把当天剩余额度整段锁死（12-16 只发 3 条的根因）。
     window_mode = _env_flag("WINDOW_QUOTA", True)
     win_times = rolling_window.load_submit_times(_log_path()) if window_mode else []
+    # 2026-12-16：实际上限 = min(.env 的 SERVER_WINDOW_LIMIT, 最近一次额度 403 时的窗口计数)。
+    # 官方公式在总数 >=20 后可能把上限从 10 换算到 5，切换时刻本地无法预知。
+    all_times = win_times or rolling_window.load_submit_times(_log_path())
+    eff_limit = pace.effective_limit(all_times, state.rejections)
+    window_remaining0 = rolling_window.remaining(all_times, limit=eff_limit)
     ctx = {
         "run_id": run_id,
         "log_path": _log_path(),
@@ -963,8 +1083,25 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         # 改造一 + 改造二：域先验配置与闭环降权域，每个 run 读一次。
         "domain_cfg": dprior.config(),
         "domain_tilt": dprior.load_tilted_domains(),
+        # 2026-12-16 质量储备：只在 live 生效；节奏按官方 AoE 周界，每个 run 读一次。
+        "reserve_on": _env_flag("QUALITY_RESERVE", True) and not test_mode,
+        "reserve_bar": _reserve_bar(),
+        "pace": pace.snapshot(_log_path()),
+        "reserve": [],
+        "window_limit": eff_limit,
+        "window_remaining0": window_remaining0,
     }
     print(f"Model route: {llm_provider.route_line()}")
+    if eff_limit < rolling_window.limit_from_env():
+        print(f"Server limit observed: {eff_limit}/24h (a quota 403 at that window count; "
+              f".env says {rolling_window.limit_from_env()}). Scheduling uses {eff_limit}.")
+    if ctx["reserve_on"]:
+        _p = ctx["pace"]
+        _d = _release_decision(ctx) if _p.week is not None else None
+        print(f"Quality reserve: on · bar claim>={ctx['reserve_bar']:.2f} · {_p.line()} · "
+              f"limit {eff_limit}/24h · low-score notes now: "
+              f"{'released' if (_d is None or _d.release) else 'held'}"
+              f"{'' if _d is None else ' (' + _d.regime + ': ' + _d.reason + ')'}")
     dcfg = ctx["domain_cfg"]
     print(f"Domain prior: table={'loaded' if dcfg.table_loaded else 'MISSING (run src/offline/build_domain_prior.py)'} "
           f"low_threshold={dcfg.low_threshold:.4f} unknown_prior={dcfg.unknown_prior:.4f} "
@@ -988,9 +1125,9 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
 
     if window_mode:
         # 日历日上限彻底不参与，cap 直接对齐「今天已发 + 滚动窗口剩余」。
-        cap = quota.daily_count(state, today) + rolling_window.remaining(win_times)
+        cap = quota.daily_count(state, today) + rolling_window.remaining(win_times, limit=eff_limit)
         cap = min(cap, quota.today_cap(state, today, ignore_day_cap=True))
-        print(f"Quota mode: rolling 24h — {rolling_window.describe(win_times)}")
+        print(f"Quota mode: rolling 24h — {rolling_window.describe(win_times, limit=eff_limit)}")
     else:
         cap = quota.today_cap(state, today)
     assumed_yield = float(os.getenv("EXPECTED_YIELD", "0.6") or 0.6)
@@ -1099,11 +1236,12 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         print("Daily quota exhausted; nothing to do this run.")
         _log(ctx, "run", "-", decision="quota_exhausted", posts_fetched=before,
              window_mode=window_mode,
-             window_remaining=rolling_window.remaining(win_times) if window_mode else None)
+             window_remaining=(rolling_window.remaining(win_times, limit=eff_limit)
+                               if window_mode else None))
         print("\n=== RUN SUMMARY ===")
         if window_mode:
             print(f"  Day tally (UTC, informational only): {quota.daily_count(state, today)} today")
-            print(f"  {rolling_window.describe(win_times)}")
+            print(f"  {rolling_window.describe(win_times, limit=eff_limit)}")
         else:
             print(f"  Daily quota used: {quota.daily_count(state, today)}/{cap} (UTC)")
         _print_guard(state, test_mode)
@@ -1182,6 +1320,15 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
                     print(f"  [error] worker crashed on {p.post.post_id}: {msg}")
                     outcomes.append(("error", msg))
 
+    # 2026-12-16 质量储备轮末结算：落后于 AoE 节奏线时按 claim 从高到低补交，
+    # 其余标记 attempted（不重复起草）。dry-run 不会产生储备。
+    if not dry_run:
+        try:
+            outcomes.extend(_flush_reserve(ctx, test_mode))
+        except Exception as exc:  # noqa: BLE001 - 结算失败不得吞掉已完成的提交
+            print(f"  [error] quality reserve flush failed: {type(exc).__name__}: {exc}")
+            outcomes.append(("error", f"reserve_flush: {exc}"))
+
     c = Counter(o[0] for o in outcomes)
     print("\n=== RUN SUMMARY ===")
     for k, v in c.most_common():
@@ -1228,7 +1375,11 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
           + (f" · server-tightened cap today={state.day_caps[today]}" if today in state.day_caps else ""))
     if window_mode:
         # 真正的物理约束：滚动 24h 窗口（日历日口径仅供参考，day_caps 已不参与决策）。
-        print(f"Rolling window: {rolling_window.describe(win_times)}"
+        # 2026-12-16：按轮末的提交记录与观测上限重算（含本轮新增的提交与额度 403），
+        # 否则上限掉到 5 后这一行仍按开轮时的 10 显示空位。
+        end_times = rolling_window.load_submit_times(_log_path())
+        end_limit = pace.effective_limit(end_times, state.rejections)
+        print(f"Rolling window: {rolling_window.describe(end_times, limit=end_limit)}"
               " (authoritative quota; day_caps not enforced)")
     print(eligibility.format_line(state))
     if not dry_run:
