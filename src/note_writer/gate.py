@@ -98,15 +98,21 @@ def screen_tone(text: str) -> ToneScreen:
 
 
 def _probe(url: str, timeout: int) -> object:
-    """Return 200 or the last status/exception description."""
+    """Return 200 or the last status/exception description.
+
+    2026-12-16：stream=True 且不读 body。只需要状态码；整页下载会被慢服务器
+    用"持续滴字节"无限续命（requests 的 timeout 是读间隔超时，不是总时长），
+    当天 08:00 那轮因此静默挂死 30 分钟。
+    """
     import requests
 
     for variant in (url, url.rstrip(".,;:!?)]}\"'")):
         try:
             r = requests.get(
                 variant,
-                timeout=timeout,
+                timeout=(5, timeout),
                 allow_redirects=True,
+                stream=True,
                 headers={
                     "User-Agent": (
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -117,9 +123,12 @@ def _probe(url: str, timeout: int) -> object:
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
-            if r.status_code == 200:
-                return 200
-            status: object = r.status_code
+            try:
+                if r.status_code == 200:
+                    return 200
+                status: object = r.status_code
+            finally:
+                r.close()
         except Exception as exc:  # DNS / TLS / timeout / connection reset  # noqa: BLE001 - DNS/TLS/timeout/connection reset 等多类异常统一兜底
             status = type(exc).__name__
     return status
