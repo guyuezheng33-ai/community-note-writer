@@ -28,14 +28,14 @@ class RequestFloorTest(unittest.TestCase):
         if self._saved is not None:
             os.environ["MIN_NOTE_REQUESTS"] = self._saved
 
-    def test_default_floor_is_zero_no_filtering(self):
-        # 2026-12-14：默认从 2 回退到 0。硬门槛把带 request 的老帖整片砍掉
-        # （候选 42 -> 11），而 request 0 与 1 的 CRH 先验几乎相同（10.1% vs 9.7%），
-        # 所以 request 数只作排序信号，不再默认过滤。
+    def test_default_floor_is_two_and_filters(self):
+        # 2026-12-14 曾从 2 回退到 0（硬门槛把带 request 的老帖整片砍掉，候选 42 -> 11）。
+        # 2026-12-18 再把默认设为 2，但改成"软门槛 + 保底池"：主流程发现池子
+        # < REQUEST_POOL_MIN 会逐级放宽，所以不再有整轮空转风险。
         posts = [_post(0), _post(1), _post(2)]
         kept, dropped = post_filters.filter_note_requests(posts)
-        self.assertEqual(len(kept), 3)
-        self.assertEqual(dropped, 0)
+        self.assertEqual([len(p.note_request_suggestions) for p in kept], [2])
+        self.assertEqual(dropped, 2)
 
     def test_explicit_floor_overrides_env(self):
         os.environ["MIN_NOTE_REQUESTS"] = "2"
