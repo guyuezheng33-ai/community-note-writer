@@ -1193,6 +1193,17 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         if not posts:
             posts = pre_request
             print(f"Note-request filter fallback: restored {len(posts)} posts")
+    # 2026-12-18：软门槛的保底。门槛默认 2（req>=2 单条先验 9.66-10.55% vs req 0/1 的
+    # 6.55%），但池子被砍到 REQUEST_POOL_MIN 以下时逐级放宽到 1 / 0，保证 10/天窗口
+    # 不断供。只改「这轮处理哪些帖」，不改排序与 gate 判据。
+    req_floor = post_filters.request_floor()
+    req_pool = post_filters.request_pool_min()
+    if req_floor > 0 and posts and len(posts) < req_pool:
+        relaxed, used = post_filters.relax_request_floor(pre_request, floor=req_floor, pool_min=req_pool)
+        print(f"Note-request floor relaxed: {req_floor} -> {used} (pool {len(relaxed)}/{req_pool})")
+        _log(ctx, "run", "-", decision="request_floor_relaxed", from_floor=req_floor,
+             to_floor=used, left=len(relaxed))
+        posts = relaxed
     # 2026-12-15：req=0 的普通 note 在 live 期必然被 _zero_request_guard 拦掉，
     # 但旧流程是在起草之后才拦，每轮白烧三分之一预算在必丢的帖上。这里把放弃点
     # 前移到起草之前，结果完全等价、只省成本。判据见 post_filters.zero_request_is_deadweight。

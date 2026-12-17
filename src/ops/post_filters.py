@@ -59,9 +59,27 @@ def filter_langs(posts: list) -> tuple[list, int]:
     return kept, dropped
 
 
+def request_floor() -> int:
+    """note-request 软门槛（默认 2）。
+
+    2026-12-18：默认从 0 改到 2。依据是本机对官方 feed 的直接探测（100 条：
+    req 0=20 / 1=33 / 2=20 / 3=13 / 4=7 / 5=3 / 6=3），req>=2 占 47%，供给够
+    10/天窗口；而新鲜池口径下 req 0/1 的单条 CRH 先验 6.55%，req 2/3 是
+    9.66%/10.55%——差一倍。我们已提交的 35 条里 req=1 占 21 条，等于把产能
+    全砸在最低先验格。12-14 用过硬门槛 2 会砍到 11 条，所以主流程里另有
+    「池子 < REQUEST_POOL_MIN 就逐级放宽」的保底，避免断供。
+    """
+    return max(0, _env_int("MIN_NOTE_REQUESTS", 2))
+
+
+def request_pool_min() -> int:
+    """软门槛的保底池：低于这个数就逐级放宽（默认 10，约等于一天窗口）。"""
+    return max(0, _env_int("REQUEST_POOL_MIN", 10))
+
+
 def filter_note_requests(posts: list, floor: int | None = None) -> tuple[list, int]:
     if floor is None:
-        floor = max(0, _env_int("MIN_NOTE_REQUESTS", 0))
+        floor = request_floor()
     if floor <= 0:
         return posts, 0
     kept = [p for p in posts if len(p.note_request_suggestions or []) >= floor]
@@ -155,6 +173,26 @@ def filter_zero_request_deadweight(posts: list, enabled: bool) -> tuple[list, in
         return posts, 0
     kept = [p for p in posts if len(p.note_request_suggestions or []) > 0]
     return kept, len(posts) - len(kept)
+
+
+def relax_request_floor(
+    pre_request: list, floor: int | None = None, pool_min: int | None = None
+) -> tuple[list, int]:
+    """软门槛保底：过门槛的池子 < pool_min 时逐级放宽（floor-1 ... 0）。
+
+    返回 (kept, used_floor)。只要放宽到某一级能凑够 pool_min 就停；放宽到 0
+    仍不够就返回 0 级结果（含 req=0，后续 zero-request deadweight 会再筛一遍）。
+    目的：既把产能压到 req>=2 的高先验格，又不让某小时的 feed 缺请求帖时整轮空转。
+    """
+    floor = request_floor() if floor is None else floor
+    pool_min = request_pool_min() if pool_min is None else pool_min
+    kept, _ = filter_note_requests(pre_request, floor=floor)
+    if floor > 0 and len(kept) < pool_min:
+        for f in range(floor - 1, -1, -1):
+            cand, _ = filter_note_requests(pre_request, floor=f)
+            if len(cand) >= pool_min or f == 0:
+                return cand, f
+    return kept, floor
 
 
 def apply_all(posts: list) -> tuple[list, dict, list]:
