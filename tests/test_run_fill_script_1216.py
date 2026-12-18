@@ -147,6 +147,34 @@ class TestRunFill(unittest.TestCase):
         self.assertEqual(len(s["calls"]), 1)
         self.assertIn("--dry-run", s["calls"][0])
 
+    # —— 2026-12-18 死锁自愈（run_fill.ps1 第 0 步）——
+    def test_dead_pid_lock_is_reaped(self):
+        """被强杀留下的锁（pid 已死）必须在预检前被删掉，否则整点轮次永久空转。"""
+        self.sim(used=10)
+        lock = self.repo / "data" / "ops" / "state.json.lock"
+        lock.write_text("pid=999999 utc=2026-12-18T09:00:00Z", encoding="utf-8")
+        r = self.run_fill()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("REAP", r.stdout)
+        self.assertIn("not running", r.stdout)
+        self.assertFalse(lock.exists())
+        self.assertIn("window full", r.stdout)
+
+    def test_live_python_lock_is_kept(self):
+        """真的在跑的 python 持有锁时绝不能被删，否则同一时刻会有两个 main.py 抢额度。"""
+        self.sim(used=10)
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            lock = self.repo / "data" / "ops" / "state.json.lock"
+            lock.write_text("pid=%d utc=2026-12-18T09:00:00Z" % sleeper.pid, encoding="utf-8")
+            r = self.run_fill()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("REAP", r.stdout)
+            self.assertTrue(lock.exists(), "活进程持有的锁被误删")
+        finally:
+            sleeper.kill()
+            sleeper.wait(timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()
