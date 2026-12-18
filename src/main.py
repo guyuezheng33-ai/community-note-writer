@@ -688,6 +688,17 @@ def _apply_claim_rewrite(note, g, post_id: str, ctx, context_description):
     return note, g
 
 
+def _keep_zero_request_when_none() -> bool:
+    """req=0 兜底保留（2026-12-19 收紧）：默认不保留。
+
+    依据：线上 50 条 note 里 48 条至今 needs_more_ratings、scoring 期 impressions=0。
+    没有 note request 的帖不会被排进 rater 队列，写上去只是白烧一个提交名额。
+    当前额度 10/24h、周量已不可能凑到 100，唯一值得花的名额是「有人请求 + 大流量」
+    的帖，所以默认宁可不跑这一轮。ZERO_REQUEST_ALLOW_WHEN_NONE=1 恢复旧兜底。
+    """
+    return os.getenv("ZERO_REQUEST_ALLOW_WHEN_NONE", "0").strip().lower() in ("1", "true", "yes")
+
+
 def _zero_request_guard(post: PostWithContext, note, test_mode: bool = False):
     """0 note request 的帖上只准交媒体 note，否则跳过（返回原因字符串）。
 
@@ -1229,8 +1240,15 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
             print(f"Zero-request deadweight: dropped {dropped0} posts (guard would skip them later)")
             _log(ctx, "run", "-", decision="zero_request_skipped", dropped=dropped0,
                  left=len(posts))
+        elif _keep_zero_request_when_none():
+            print("Zero-request deadweight: all candidates have 0 requests, keeping them "
+                  "(ZERO_REQUEST_ALLOW_WHEN_NONE=1)")
         else:
-            print("Zero-request deadweight: all candidates have 0 requests, keeping them")
+            print("Zero-request deadweight: no candidate has any note request -> "
+                  "skipping this round instead of burning a submission slot")
+            _log(ctx, "run", "-", decision="zero_request_none_halt", dropped=dropped0,
+                 left=0)
+            posts = []
     # 帖级可写性预筛（2026-12-14）：实测 40 条真实 feed 只有 27.5% 值得写，
     # 且 note_request 数与可写性无关——按 n_sugg 排会先撞娱乐八卦，模型只能写
     # 细节考据。这里用一次批量 LLM 调用判定，只留可写帖并按其类型优先级排序。
