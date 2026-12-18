@@ -106,6 +106,31 @@ function Get-Status {
 
 Say ("start dryrun={0} max_rounds={1} concurrency={2} budget={3}m" -f $DryRun, $MaxRounds, $Concurrency, $budgetMin)
 
+# 0) 死锁自愈（2026-12-18 事故）：上一轮被强杀（关机/重启/看门狗）会留下
+#    data\ops\state.json.lock，之后每个整点的预检都会 FAIL「另一个 main.py 持有锁」
+#    并永久空转，只能人工删。这里在预检之前做一次只读判断：
+#      - 锁里 pid 已不存在          → 删锁
+#      - 锁里 pid 存在但不是 python  → PID 复用，删锁
+#      - 锁里 pid 存在且是 python    → 真的在跑，保留（交给下面的 lock_present 判据）
+#    只删这一个锁文件，不碰 state.json，不碰任何 note。
+$lockPath = Join-Path $Ops 'state.json.lock'
+if (Test-Path -LiteralPath $lockPath) {
+    $lockText = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($lockText -and $lockText -match 'pid=(\d+)') {
+        $lockPid = [int]$matches[1]
+        $lockProc = Get-Process -Id $lockPid -ErrorAction SilentlyContinue
+        if (-not $lockProc) {
+            Remove-Item -LiteralPath $lockPath -Force
+            Say ("REAP: stale lock removed (pid={0} not running)" -f $lockPid)
+        } elseif ($lockProc.ProcessName -notlike 'python*') {
+            Remove-Item -LiteralPath $lockPath -Force
+            Say ("REAP: stale lock removed (pid={0} reused by {1})" -f $lockPid, $lockProc.ProcessName)
+        }
+    } else {
+        Say "REAP: lock has no pid (left as-is, needs manual review)"
+    }
+}
+
 # 1) live 预检：xurl / 凭据 / 模型路线 / 域表 / 停机 / 锁，任何 FAIL 都不跑
 if (-not $DryRun) {
     $pre = Invoke-Py @('src\offline\preflight_dec12.py', '--phase', 'live', '--route', 'A')
