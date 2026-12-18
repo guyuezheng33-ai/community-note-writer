@@ -70,6 +70,27 @@ class FreshZeroRequestBypassTest(unittest.TestCase):
             "zero_request_non_media")
 
 
+class KeepWhenNoneTest(unittest.TestCase):
+    """req=0 兜底默认关闭：没有请求的帖不会被排进 rater 队列，不值得花名额。"""
+
+    def setUp(self):
+        self._saved = os.environ.get("ZERO_REQUEST_ALLOW_WHEN_NONE")
+        os.environ.pop("ZERO_REQUEST_ALLOW_WHEN_NONE", None)
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop("ZERO_REQUEST_ALLOW_WHEN_NONE", None)
+        else:
+            os.environ["ZERO_REQUEST_ALLOW_WHEN_NONE"] = self._saved
+
+    def test_default_is_off(self):
+        self.assertFalse(main_mod._keep_zero_request_when_none())
+
+    def test_env_can_restore_old_behaviour(self):
+        os.environ["ZERO_REQUEST_ALLOW_WHEN_NONE"] = "1"
+        self.assertTrue(main_mod._keep_zero_request_when_none())
+
+
 class DeadweightFilterMatchesGuardTest(unittest.TestCase):
     """起草前的死重过滤必须和 guard 同口径，否则豁免永远轮不到。"""
 
