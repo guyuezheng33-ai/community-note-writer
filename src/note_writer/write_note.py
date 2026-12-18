@@ -303,7 +303,17 @@ RESEARCH ORDER (do not skip):
 5. Verify any fact-check applies to THIS EXACT media, not merely a similar-looking item.
 
 WRITING RULES:
-- At most 280 characters excluding URLs. Count carefully. Shorter is better if it stays clear.
+- LANGUAGE MATCH (hard rule, measured 2026-12-19 from the current #1 team's 105 live notes:
+  37% of them are non-English and each is written in the language of the post). Write the note
+  in the SAME language as the post whose language is given above. Spanish post -> Spanish note,
+  Turkish -> Turkish, French -> French, Japanese -> Japanese. An English note on a non-English
+  post is rated Not Helpful by that language's raters and the Not-Helpful ratings shrink the
+  daily quota. Keep every rule below in that language; URLs, outlet names and proper nouns stay
+  in their original form.
+- TARGET LENGTH (measured 2026-12-19 from the current #1 team's 105 live notes): text
+  excluding URLs median 239 chars (p25 212, p75 259). Aim 210-260. Under 180 you are
+  dropping the date/number/quote that makes the correction checkable; the cap is still
+  280 excluding URLs.
 - Start directly with the FACT the reader needs: "The photo is from a 2023 rally in Ohio",
   "The $1,200 figure is rent relief, not a cash payment". Do NOT start with "This post is
   misleading", "Community Note:", a recap of what the post says, or an attribution frame.
@@ -344,6 +354,13 @@ their sources -- 2 of 8 asserted something the source never said; both would hav
 - NO DOUBT-ONLY NOTES: "remains unverified", "cannot be confirmed", "no evidence", "unclear
   whether" is not a note unless the same note also states what actually happened (with a date,
   number, or quoted sentence). Otherwise set decision to "{NO_NOTE_NEEDED}".
+  EXCEPTION — ABSENCE FORM (measured 2026-12-19 on the current #1 team's 105 live notes, many
+  of them fresh-post debunks): a note MAY open by reporting that the claimed event is not on
+  record, provided it then states, in the same note, what the named outlet or issuer actually
+  reported and when. Their pattern, which we should copy: "<No official X announcement was
+  found>. <Named outlet> (date) reports that Y, citing <who>. <The claimed detail is not
+  confirmed>." That is a note about the world, not a shrug; it needs the outlet name, the date,
+  and one concrete fact from the report. Absence alone still fails.
 - ONE ASSERTION: one note, one fact. Do not chain two corrections or two sources that disagree;
   pick the single best-supported one.
 - OPINION POSTS: no note on a post that only expresses a view, a joke, a prediction, or a
@@ -411,7 +428,9 @@ Post:
 
 
 def _get_post_with_context_description_for_prompt(post_with_context: PostWithContext) -> str:
+    lang = (getattr(post_with_context.post, "lang", None) or "").strip() or "unknown"
     description = f"""Post ID: {post_with_context.post.post_id}
+Post language (API lang field): {lang}
 Post text:
 ```
 {post_with_context.post.text}

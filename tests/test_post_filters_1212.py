@@ -33,16 +33,19 @@ def _post(pid="1", lang="en", impressions=100_000, n_sugg=1):
 
 
 class LangFilterTest(unittest.TestCase):
-    def test_default_allows_only_english(self):
-        posts = [_post("1", "en"), _post("2", "ja"), _post("3", "de")]
-        kept, dropped = post_filters.filter_langs(posts)
+    def test_en_allowlist_allows_only_english(self):
+        # 2026-12-19 起 .env 是 ALLOWED_LANGS=*（复刻榜首多语言口径），所以这里显式钉住 en。
+        with mock.patch.dict(os.environ, {"ALLOWED_LANGS": "en"}):
+            posts = [_post("1", "en"), _post("2", "ja"), _post("3", "de")]
+            kept, dropped = post_filters.filter_langs(posts)
         self.assertEqual([p.post.post_id for p in kept], ["1"])
         self.assertEqual(dropped, 2)
 
     def test_missing_lang_is_kept(self):
         """字段缺失不能当外语杀掉（API 少给字段时会清空整批）。"""
-        posts = [_post("1", None), _post("2", "ja")]
-        kept, dropped = post_filters.filter_langs(posts)
+        with mock.patch.dict(os.environ, {"ALLOWED_LANGS": "en"}):
+            posts = [_post("1", None), _post("2", "ja")]
+            kept, dropped = post_filters.filter_langs(posts)
         self.assertEqual([p.post.post_id for p in kept], ["1"])
         self.assertEqual(dropped, 1)
 
@@ -99,7 +102,9 @@ class ApplyAllTest(unittest.TestCase):
     def test_returns_pre_request_list_for_fallback(self):
         """全是 0-request 帖时，主流程要拿到语言+曝光通过的名单兜底。"""
         posts = [_post("1", n_sugg=0, lang="en"), _post("2", n_sugg=0, lang="ja")]
-        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0", "MIN_IMPRESSIONS_PER_HOUR": "0"}):
+        with mock.patch.dict(os.environ, {"MIN_NOTE_REQUESTS": "2", "MIN_IMPRESSIONS": "0",
+                                          "MIN_IMPRESSIONS_PER_HOUR": "0",
+                                          "ALLOWED_LANGS": "en"}):
             kept, stats, pre_request = post_filters.apply_all(posts)
         self.assertEqual(kept, [])
         self.assertEqual([p.post.post_id for p in pre_request], ["1"])
