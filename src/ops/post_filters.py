@@ -167,11 +167,55 @@ def zero_request_is_deadweight() -> bool:
     )
 
 
+def zero_request_bypass_max_age() -> float:
+    """req=0 新鲜帖豁免窗口（小时），<=0 表示关闭。默认 12。
+
+    2026-12-19：榜首 105 条 live note 写入时帖龄中位 5.6h，而 12h 内候选几乎
+    全是 req=0——拿「没有 request」当「没人看得到」在新鲜帖上是错的。
+    """
+    raw = os.getenv("ZERO_REQUEST_BYPASS_MAX_AGE_H", "12").strip()
+    if not raw:
+        return 12.0
+    try:
+        return float(raw)
+    except ValueError:
+        return 12.0
+
+
+def _post_age_hours(p) -> float | None:
+    created = getattr(getattr(p, "post", None), "created_at", None)
+    if created is None:
+        return None
+    if isinstance(created, str):
+        try:
+            moment = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+    else:
+        moment = created if created.tzinfo is not None else created.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - moment).total_seconds() / 3600.0
+
+
 def filter_zero_request_deadweight(posts: list, enabled: bool) -> tuple[list, int]:
-    """起草前剔除 req=0 的帖：结果与"起草后被 guard 拦掉"完全一致，只省成本。"""
+    """起草前剔除 req=0 的帖：结果与"起草后被 guard 拦掉"完全一致，只省成本。
+
+    2026-12-19：帖龄 <= ZERO_REQUEST_BYPASS_MAX_AGE_H（默认 12）的 req=0 帖保留，
+    与 main._zero_request_guard 的豁免口径保持一致（否则豁免永远轮不到）。
+    """
     if not enabled:
         return posts, 0
-    kept = [p for p in posts if len(p.note_request_suggestions or []) > 0]
+    max_age = zero_request_bypass_max_age()
+    kept = []
+    for p in posts:
+        if len(p.note_request_suggestions or []) > 0:
+            kept.append(p)
+            continue
+        if max_age > 0:
+            age = _post_age_hours(p)
+            if age is not None and age <= max_age:
+                kept.append(p)
     return kept, len(posts) - len(kept)
 
 
