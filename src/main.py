@@ -697,6 +697,12 @@ def _zero_request_guard(post: PostWithContext, note, test_mode: bool = False):
     这正是 2026 年媒体 note CRH 16.45% vs 普通 10.31% 的机制来源。
     返回 None 表示允许提交。ZERO_REQUEST_MEDIA_ONLY=false 可关闭本保护。
     test_mode 提交不消耗真实配额，因此不做该保护。
+
+    2026-12-19 新增新鲜帖豁免（ZERO_REQUEST_BYPASS_MAX_AGE_H，默认 12，<=0 关闭）：
+    刚发的帖 request 队列还没形成，拿 request=0 当「没人会看到」是错的。依据是榜首
+    105 条 live note（public dataset 还原）写入时帖龄中位 5.6h、39% 在 6h 内，而我们的
+    12h 内候选几乎全是 request=0。实测 12-19 03:09 那一轮，两条过闸门的 note
+    （claim +0.156 / +0.612）就是被这条保护跳过的。
     """
     if test_mode:
         return None
@@ -705,6 +711,14 @@ def _zero_request_guard(post: PostWithContext, note, test_mode: bool = False):
     n_req = len(getattr(post, "note_request_suggestions", None) or [])
     if n_req > 0 or bool(getattr(note, "is_media_note", False)):
         return None
+    try:
+        max_age = float(os.getenv("ZERO_REQUEST_BYPASS_MAX_AGE_H", "12") or "12")
+    except ValueError:
+        max_age = 12.0
+    if max_age > 0:
+        age = _age_hours(post)
+        if age is not None and age <= max_age:
+            return None
     return "zero_request_non_media"
 
 
