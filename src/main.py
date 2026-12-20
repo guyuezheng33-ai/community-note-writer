@@ -490,6 +490,17 @@ def _tags_of(note):
     return [getattr(t, "value", str(t)) for t in tags]
 
 
+# 硬错误类标签：帖子本身说错了/被做了手脚，而不是"少给了一点背景"。
+_HARD_ERROR_TAGS = frozenset({"factual_error", "manipulated_media", "disputed_claim_as_fact",
+                             "misinterpreted_satire"})
+
+
+def _hard_error_tag(note) -> int:
+    """1 = 候选的标签里有硬错误类；0 = 只有缺背景/过时这类软标签（排后）。"""
+    tags = _tags_of(note) or []
+    return 1 if any(t in _HARD_ERROR_TAGS for t in tags) else 0
+
+
 def _draft_candidates(post: PostWithContext, n: int, ctx) -> tuple:
     """Return (candidate notes, first result). n=1 is the original behaviour."""
     import note_writer.llm_util as lu
@@ -550,7 +561,7 @@ def candidate_rank_key(score: float | None, target: float, band: float, corr: in
                        authority: int, domain_prior: float, domain_penalty: float,
                        internal_only_penalty: float = 0.0,
                        broad_corr: int = 0, multi_external: int = 0,
-                       weak_source: int = 0) -> tuple:
+                       weak_source: int = 0, hard_error: int = 0) -> tuple:
     """best-of-N 排序键（纯函数，离线回放与单测共用）。
 
     rank_score = claim_score - domain_penalty - internal_only_penalty。
@@ -573,11 +584,19 @@ def candidate_rank_key(score: float | None, target: float, band: float, corr: in
     12→15、12→15，全部零倒退；跨分档全对也各 +3 且零倒退。全局 AUC 反而为
     0.472（新增 1 条 High 含 instagram.com 但 claim=2.023 且处于独高分档），
     因此只做同档次级排序，不动 gate。可用 WEAK_SOURCE_RANK=false 回滚。
+
+    2026-12-20 标签档级 tie-break（hard_error）：同一 claim 档内，标签含
+    factual_error / manipulated_media / disputed_claim_as_fact 的候选排在"只写了
+    missing_important_context"的前面。依据：线上 4 条 CRNH 的标签全带
+    missing_important_context（其中 3 条只有"缺背景"这一种毛病），评分员对
+    "给没错的帖子补背景"普遍判 not helpful；唯一一条 helpful 是硬错误（谎称杀人，
+    实际只是 KO）。只作同档排序，不拒绝任何候选。
     """
     raw = score if score is not None else -1.0
     eff = raw - (domain_penalty or 0.0) - (internal_only_penalty or 0.0)
     return (eff >= target, math.floor(eff / band) if band > 0 else eff,
-            -(weak_source or 0), corr, broad_corr or 0, multi_external or 0,
+            -(weak_source or 0), -(0 if hard_error else 1), corr,
+            broad_corr or 0, multi_external or 0,
             authority, domain_prior, eff)
 
 
@@ -627,12 +646,13 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
         broad_corr = broad_correction_signal(candidate.note_text) if broad_on else 0
         multi_ext = int(multi_external_sources(candidate.note_text)) if multi_on else 0
         weak_source = int(weak_unindependent_sources(candidate.note_text)) if weak_on else 0
+        hard_error = _hard_error_tag(candidate)
         authority = getattr(candidate, "source_authority", 0)
         internal_only = only_internal_sources(candidate.note_text)
         int_pen = internal_penalty if internal_only else 0.0
         key = candidate_rank_key(g.claim_opinion_score, target, band, corr, authority,
                                  domain_prior, ds.penalty, int_pen,
-                                 broad_corr, multi_ext, weak_source) if g.passed else None
+                                 broad_corr, multi_ext, weak_source, hard_error) if g.passed else None
         _log(ctx, "gate", post_id, candidate=i, decision="passed" if g.passed else "gated",
              reason=g.reason, claim_score=g.claim_opinion_score,
              url_valid=g.url_valid, url_detail=g.url_detail, char_count=g.char_count,
@@ -642,6 +662,7 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
              source_authority=authority,
              weak_sources_only=getattr(candidate, "weak_sources_only", False),
              weak_source_rank=weak_source,
+             hard_error_tag=hard_error,
              rank_score=(round(key[-1], 4) if key else None), correction_signal=corr,
              broad_correction_signal=broad_corr, multi_external_sources=multi_ext,
              internal_only_sources=internal_only, internal_only_penalty=int_pen,

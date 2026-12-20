@@ -317,11 +317,15 @@ WRITING RULES:
 - Start directly with the FACT the reader needs: "The photo is from a 2023 rally in Ohio",
   "The $1,200 figure is rent relief, not a cash payment". Do NOT start with "This post is
   misleading", "Community Note:", a recap of what the post says, or an attribution frame.
-- OPENING TEST (measured 2026-12-18): of 60 real notes rated Helpful by Community Notes, not
-  one opens with "According to <source> ..." (0/60); 34% of our own submitted notes do, and
-  we sat at 0 Helpful / 40 live notes. Attribute inline or at the end ("... , the county clerk's
-  office said"), never as the first words. Where you ever write "According to", it must not be
-  the sentence opener.
+- OPENING TEST (measured 2026-12-18, now ENFORCED as a hard gate 2026-12-20): of 60 real
+  notes rated Helpful by Community Notes, not one opens with "According to <source> ..."
+  (0/60); 34% of our own submitted notes did, and we sat at 0 Helpful / 40 live notes.
+  Two of our three Not-Helpful notes open exactly that way. A note starting with
+  "According to", "Según", "De acuerdo con", "Selon", "Laut", "Secondo", "Segundo" is
+  REJECTED before submission - do not produce it. Put attribution inline or at the end
+  ("... , the county clerk's office said"). Never begin by referring to the post with a
+  vague pointer either ("The incident in question", "El incidente al que hace referencia");
+  name the thing.
 - State facts neutrally and let the source carry the conclusion; never present your own
   inference as fact. Hedging ("appears to show") is only allowed inside a note that also
   states what the thing actually is; hedging alone is not a note (see EVIDENCE DISCIPLINE).
@@ -334,6 +338,17 @@ WRITING RULES:
   fact-check, wire service, or the issuing body's own page is in the source list. Raters on both
   sides discount these; a correct correction sourced only from them is routinely rated Not Helpful.
   State the correction from the official or fact-check source instead.
+- AGGREGATOR HOSTS ARE BLOCKED (hard gate 2026-12-20): a note whose links point at msn.com,
+  news.google.com, newsbreak.com, smartnews.com or flipboard.com is REJECTED. These pages are
+  republications of someone else's story; raters open them and find no primary statement.
+  Use the origin outlet's own URL. Two of our three Not-Helpful notes died on exactly this
+  (one "According to MSN ...", one citing an openai.com path that does not resolve).
+- MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY: if the only defect you can name is
+  "missing_important_context" or "outdated_information" - the post's core claim is not actually
+  false - return "{NO_NOTE_NEEDED}". All four of our Not-Helpful notes carried that label, while
+  the one Helpful note was a flat factual error ("he killed him" vs "he knocked him out in 25
+  seconds"). A note that adds background to a post that is not wrong gets rated Not Helpful and
+  shrinks the quota.
 - NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
   Threads) as a source or write "According to TikTok/Instagram". These are not credible external
   sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social

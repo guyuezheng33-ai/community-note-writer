@@ -43,6 +43,39 @@ _ABUSIVE_RE = re.compile(
 _SHOUT_RE = re.compile(r"\b[A-Z]{3,}\b")
 _MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{3,}")
 
+# ── 2026-12-20 两条硬闸：开头归因框架 / 二手聚合来源 ────────────────────────
+# 证据：12-20 线上 5 条已定性 note = 1 helpful + 4 not helpful。逐条打开正文：
+#   2133584546348294219 "According to MSN, Epic Games confirmed ... not Family Guy"
+#   2133377114040840616 "According to OpenAI, GPT-6 Astra is ... not a lie detector"
+#   2134004409797640637 "El incidente al que hace referencia no es reciente: según SDP Noticias ..."
+# 3 条 CRNH 里 2 条以 "According to" 开头、2 条唯一来源是转载页/小报；唯一一条
+# helpful（2134234368688406913）开头就是结论本体（"...no mató a X; lo noqueó en 25
+# 秒"），来源是能直接打开的一手报道。榜首 105 条实测 0 条以 "According to" 开头。
+# prompt 里这条「软劝」已经存在两轮（OPENING TEST），模型仍然照写，所以升级成闸门。
+_HEDGE_OPENER_DEFAULT = (
+    "according to",
+    "según",
+    "segun",
+    "de acuerdo con",
+    "selon",
+    "d'après",
+    "laut",
+    "secondo",
+    "segundo",
+)
+_LEAD_JUNK = "\"'“”‘’*>-–—•·[]()【】 \t\r\n"
+
+# 二手/聚合宿主：本身不产生报道，只是转载别人。评分员点开看到的不是原始陈述，
+# 且这类链接经常 403 给 bot（旧 live 口径把 403 当 alive 放过），于是"假一手来源"
+# 一路通到提交。默认只拦最明确的聚合站，可用 source_host_blocklist 覆盖。
+_SOURCE_DOMAIN_BLOCK_DEFAULT = (
+    "msn.com",
+    "news.google.com",
+    "newsbreak.com",
+    "smartnews.com",
+    "flipboard.com",
+)
+
 LAST_EVALUATION_ERROR: str | None = None
 
 
@@ -95,6 +128,76 @@ def screen_tone(text: str) -> ToneScreen:
     if without_urls.count("!") >= 3:
         warnings.append("excessive exclamation marks")
     return ToneScreen(True, "ok", warnings)
+
+
+def hedge_opener_block_enabled() -> bool:
+    """GATE_HEDGE_OPENER=0 可回滚（默认开）。"""
+    return os.getenv("GATE_HEDGE_OPENER", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def hedge_opener_patterns() -> tuple[str, ...]:
+    raw = os.getenv("HEDGE_OPENER_PATTERNS", "").strip()
+    if raw:
+        return tuple(p.strip().lower() for p in raw.split(";") if p.strip())
+    return _HEDGE_OPENER_DEFAULT
+
+
+def _lead(note_text: str) -> str:
+    """去掉 URL 与开头的引号/星号/破折号后的小写正文头。"""
+    return URL_RE.sub(" ", note_text or "").lstrip(_LEAD_JUNK).lower()
+
+
+def check_hedge_opener(note_text: str) -> tuple[bool, str]:
+    """开头若是「归因框架」（According to X / Según X），直接拦。
+
+    评分员要的是结论本身；把"我查到了什么来源"写在第一句，等于把判断权推给
+    来源，历史上这类开头 0/60 helpful。允许把来源写在中段或句末。
+    """
+    if not hedge_opener_block_enabled():
+        return True, "ok (gate off)"
+    lead = _lead(note_text)
+    if not lead:
+        return True, "ok"
+    for pat in hedge_opener_patterns():
+        if lead.startswith(pat):
+            return False, (f"attribution opener {pat!r}: start with the fact, "
+                           "not with the source")
+    return True, "ok"
+
+
+def source_host_blocklist() -> tuple[str, ...]:
+    raw = os.getenv("SOURCE_DOMAIN_BLOCKLIST", "").strip()
+    if raw:
+        return tuple(d.strip().lower().lstrip(".") for d in raw.split(",") if d.strip())
+    return _SOURCE_DOMAIN_BLOCK_DEFAULT
+
+
+def note_hosts(text: str) -> list[str]:
+    from urllib.parse import urlsplit
+
+    out: list[str] = []
+    for url in URL_RE.findall(text or ""):
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            continue
+        if host.startswith("www."):
+            host = host[4:]
+        if host:
+            out.append(host)
+    return out
+
+
+def check_source_hosts(note_text: str) -> tuple[bool, str]:
+    """note 引用的宿主若是二手聚合站，直接拦（不看状态码）。"""
+    blocked = source_host_blocklist()
+    if not blocked:
+        return True, "ok"
+    bad = sorted({h for h in note_hosts(note_text)
+                  if any(h == b or h.endswith("." + b) for b in blocked)})
+    if bad:
+        return False, f"aggregator/second-hand host {bad}: cite the origin instead"
+    return True, "ok"
 
 
 def _probe(url: str, timeout: int) -> object:
@@ -258,6 +361,16 @@ def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
     n = count_chars(note_text)
     if n < 1 or n > 280:
         return GateResult(False, f"char count {n} outside 1..280", char_count=n)
+
+    # 2026-12-20 硬闸一：不得以归因框架开头（According to X / Según X）。
+    opener_ok, opener_reason = check_hedge_opener(note_text)
+    if not opener_ok:
+        return GateResult(False, f"opener gate: {opener_reason}", char_count=n)
+
+    # 2026-12-20 硬闸二：不得把二手/聚合宿主当唯一来源（msn.com 等）。
+    src_ok, src_reason = check_source_hosts(note_text)
+    if not src_ok:
+        return GateResult(False, f"source gate: {src_reason}", char_count=n)
 
     doubt_on = os.getenv("DOUBT_GATE", "true").strip().lower() != "false"
     if doubt_on:
