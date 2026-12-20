@@ -132,6 +132,30 @@ if (Test-Path -LiteralPath $lockPath) {
 }
 
 # 1) live 预检：xurl / 凭据 / 模型路线 / 域表 / 停机 / 锁，任何 FAIL 都不跑
+# 2026-12-20：预检之前先确认本地代理活着。当晚 Clash 内核多次自行退出（只剩
+# clash-verge-service），整轮 feed 拉取报 proxyconnect refused，白跑一小时。
+# 这里只读端口 + 拉起 GUI 进程，不改任何配置；拉不起来就继续走预检，让预检报 FAIL。
+if (-not $DryRun) {
+    if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 7897 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+        $clash = 'F:\Clash Verge\clash-verge.exe'
+        if (Test-Path -LiteralPath $clash) {
+            Say 'PROXY: 7897 not listening; starting Clash Verge'
+            try { Start-Process -FilePath $clash -WorkingDirectory (Split-Path -Parent $clash) } catch { Say ("PROXY: start failed: {0}" -f $_.Exception.Message) }
+            for ($i = 0; $i -lt 12; $i++) {
+                if (Test-NetConnection -ComputerName 127.0.0.1 -Port 7897 -InformationLevel Quiet -WarningAction SilentlyContinue) { break }
+                Start-Sleep -Seconds 3
+            }
+            if (Test-NetConnection -ComputerName 127.0.0.1 -Port 7897 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+                Say 'PROXY: 7897 back up'
+            } else {
+                Alert 'PROXY: 7897 still down after 36s; rounds will likely fail on feed fetch'
+            }
+        } else {
+            Say ("PROXY: {0} not found; skipping self-heal" -f $clash)
+        }
+    }
+}
+
 if (-not $DryRun) {
     $pre = Invoke-Py @('src\offline\preflight_dec12.py', '--phase', 'live', '--route', 'A')
     if ($pre.Text -match 'FAIL=[1-9]') {
