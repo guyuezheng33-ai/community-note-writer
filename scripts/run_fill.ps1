@@ -25,10 +25,11 @@ param(
     [int]$MaxRounds = 4,
     [int]$Concurrency = 3,
     # 与根目录旧脚本相同的两项覆盖（保持 12-16 之前的实际运行口径不变）
-    # 2026-12-18：MinNoteRequests 0 -> 2。req>=2 的单条 CRH 先验 9.66-10.55%，req 0/1
-    # 只有 6.55%；官方 feed 实测 req>=2 占 47%，供给够一天窗口。池子不够时主流程会
-    # 自动放宽到 1/0（REQUEST_POOL_MIN 默认 10）。
-    [string]$MinNoteRequests = '2',
+    # 2026-12-20：2 -> 1。req>=2 的单条 CRH 先验 9.66-10.55%、req 0/1 只有 6.55%，
+    # 但薄供给下 req>=2 又把候选砍到 0：同一份 400 帖快照、1M 曝光 + 24h 龄，
+    # req>=1 有 13 条候选，req>=2 更少（见 data/ops/_design/supply_matrix_out.txt）。
+    # 用户 12-20 拍板：先保量拿 CRH 总数，req>=1 起步，池子不够时主流程仍会自动放宽到 0。
+    [string]$MinNoteRequests = '1',
     [string]$ExpectedPostHitRate = '0.16',
     # 仅供离线测试注入（tests/test_run_fill_script_1216.py）；日常运行不要传。
     [string]$RepoRoot = '',
