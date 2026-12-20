@@ -47,7 +47,7 @@ from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
 from note_writer import domain_prior as dprior
 from note_writer import provider as llm_provider
-from note_writer.gate import gate
+from note_writer.gate import gate, HARD_ERROR_TAGS as _HARD_ERROR_TAGS
 from note_writer.write_note import research_post_and_write_note
 from ops import (
     author_signal,
@@ -491,8 +491,7 @@ def _tags_of(note):
 
 
 # 硬错误类标签：帖子本身说错了/被做了手脚，而不是"少给了一点背景"。
-_HARD_ERROR_TAGS = frozenset({"factual_error", "manipulated_media", "disputed_claim_as_fact",
-                             "misinterpreted_satire"})
+# 常量定义在 gate.HARD_ERROR_TAGS（同一条判据既做闸门也做排序），此处不重复维护。
 
 
 def _hard_error_tag(note) -> int:
@@ -638,7 +637,8 @@ def _best_gated_candidate(notes, post_id: str, ctx, context_text: str | None = N
     last_failed = None
     for i, candidate in enumerate(notes):
         g = gate(candidate.note_text, post_id, min_claim_score=target,
-                 context_text=context_text, mode=ctx.get("url_gate_mode", "live"))
+                 context_text=context_text, mode=ctx.get("url_gate_mode", "live"),
+                 tags=getattr(candidate, "misleading_tags", None))
         # 2026-12-05 改造一：域先验进入排序（扣分），逐 URL 结果落盘便于回放与闭环。
         ds = _note_domain_score(candidate.note_text, ctx)
         domain_prior = _note_domain_prior(candidate.note_text)
@@ -697,7 +697,8 @@ def _apply_claim_rewrite(note, g, post_id: str, ctx, context_description):
     if not rtext:
         return note, g
     rg = gate(rtext, post_id, min_claim_score=target,
-              context_text=context_description, mode=ctx.get("url_gate_mode", "live"))
+              context_text=context_description, mode=ctx.get("url_gate_mode", "live"),
+              tags=getattr(note, "misleading_tags", None))
     if rg.passed and rg.claim_opinion_score is not None \
             and rg.claim_opinion_score > g.claim_opinion_score:
         _log(ctx, "gate", post_id, decision="claim_rewrite_adopted",

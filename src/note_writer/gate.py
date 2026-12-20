@@ -76,6 +76,14 @@ _SOURCE_DOMAIN_BLOCK_DEFAULT = (
     "flipboard.com",
 )
 
+# 「硬错误」类标签：帖子本身说错了 / 被做了手脚。只有这几种才有跨立场共识可言。
+# 2026-12-20 实测（我们全部 5 条已定性 note 与提交事件对齐，见
+# data/ops/_design/rate_attr_out.txt）：唯一 helpful 的那条 tags 含 factual_error；
+# 两条只写 outdated/missing 的都被判 not helpful，其中一条的 claim 分是 1.495
+# ——全场最高分，仍然 not helpful。所以 claim 分不能替代标签类型判断。
+HARD_ERROR_TAGS = frozenset({"factual_error", "manipulated_media", "disputed_claim_as_fact",
+                             "misinterpreted_satire"})
+
 LAST_EVALUATION_ERROR: str | None = None
 
 
@@ -198,6 +206,31 @@ def check_source_hosts(note_text: str) -> tuple[bool, str]:
     if bad:
         return False, f"aggregator/second-hand host {bad}: cite the origin instead"
     return True, "ok"
+
+
+def tag_floor_required() -> bool:
+    """TAG_HARD_ERROR_REQUIRED=0 可回滚（默认开）。"""
+    return os.getenv("TAG_HARD_ERROR_REQUIRED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def check_tags_hard_error(tags) -> tuple[bool, str]:
+    """标签里没有任何硬错误类（只有 outdated / missing-context）→ 不该花这个名额。
+
+    依据见 HARD_ERROR_TAGS 上方注释：5 条已定性样本里，唯 helpful 是硬错误；
+    只补背景/只说"这事不新"的两条都判 not helpful，且其中一条 claim 分全场最高。
+    tags 为 None（未产出标签，兼容旧调用）时放行。
+    """
+    if tags is None:
+        return True, "ok (no tags)"
+    if not tag_floor_required():
+        return True, "ok (gate off)"
+    vals = {getattr(t, "value", str(t)) for t in tags}
+    if not vals:
+        return True, "ok (empty tags)"
+    if vals & HARD_ERROR_TAGS:
+        return True, "ok"
+    return False, (f"soft-only tags {sorted(vals)}: adding context to a post that is not "
+                   "wrong is rated not helpful")
 
 
 def _probe(url: str, timeout: int) -> object:
@@ -339,7 +372,7 @@ def claim_hard_floor() -> float:
 
 
 def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
-         context_text: str | None = None, mode: str | None = None) -> GateResult:
+         context_text: str | None = None, mode: str | None = None, tags=None) -> GateResult:
     """Ordered gates: characters -> grounding -> live URL -> tone -> claim floor.
 
     ``min_claim_score`` is a SOFT target (ranking term), not a skip threshold:
@@ -371,6 +404,11 @@ def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
     src_ok, src_reason = check_source_hosts(note_text)
     if not src_ok:
         return GateResult(False, f"source gate: {src_reason}", char_count=n)
+
+    # 2026-12-20 硬闸三：标签必须是硬错误类（只有缺背景/过时 → 不花名额）。
+    tag_ok, tag_reason = check_tags_hard_error(tags)
+    if not tag_ok:
+        return GateResult(False, f"tag gate: {tag_reason}", char_count=n)
 
     doubt_on = os.getenv("DOUBT_GATE", "true").strip().lower() != "false"
     if doubt_on:

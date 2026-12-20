@@ -343,12 +343,14 @@ WRITING RULES:
   republications of someone else's story; raters open them and find no primary statement.
   Use the origin outlet's own URL. Two of our three Not-Helpful notes died on exactly this
   (one "According to MSN ...", one citing an openai.com path that does not resolve).
-- MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY: if the only defect you can name is
-  "missing_important_context" or "outdated_information" - the post's core claim is not actually
-  false - return "{NO_NOTE_NEEDED}". All four of our Not-Helpful notes carried that label, while
-  the one Helpful note was a flat factual error ("he killed him" vs "he knocked him out in 25
-  seconds"). A note that adds background to a post that is not wrong gets rated Not Helpful and
-  shrinks the quota.
+- MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY (ENFORCED as a hard gate 2026-12-20):
+  if the only defect you can name is "missing_important_context" or "outdated_information" -
+  the post's core claim is not actually false - return "{NO_NOTE_NEEDED}". A note whose tag
+  set contains no factual_error / manipulated_media / disputed_claim_as_fact is REJECTED before
+  submission. All our Not-Helpful notes carried that soft label, while the one Helpful note was
+  a flat factual error ("he killed him" vs "he knocked him out in 25 seconds"). The evaluator's
+  claim_opinion score does NOT rescue these: our highest-scoring note (1.495) was exactly an
+  "this is not recent" note, and raters still voted it Not Helpful.
 - NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
   Threads) as a source or write "According to TikTok/Instagram". These are not credible external
   sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social

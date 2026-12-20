@@ -157,6 +157,69 @@ class GateIntegration(unittest.TestCase):
         self.assertTrue(res.passed, res.reason)
 
 
+class TagFloorGate(unittest.TestCase):
+    """只有软标签（缺背景/过时）的 note：不该花掉 10 条/天的名额。
+
+    实测（rate_attr_out.txt）：5 条已定性样本里唯 helpful 那条 tags 含 factual_error；
+    两条软标签的全被判 not helpful，其中 claim 分最高（1.495）的那条也是 not helpful。
+    """
+
+    def setUp(self):
+        self._old = os.environ.get("TAG_HARD_ERROR_REQUIRED")
+        os.environ.pop("TAG_HARD_ERROR_REQUIRED", None)
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("TAG_HARD_ERROR_REQUIRED", None)
+        else:
+            os.environ["TAG_HARD_ERROR_REQUIRED"] = self._old
+
+    def test_soft_only_blocked(self):
+        from data_models import MisleadingTag
+        ok, reason = g.check_tags_hard_error([MisleadingTag.missing_important_context])
+        self.assertFalse(ok)
+        self.assertIn("soft-only tags", reason)
+
+    def test_outdated_plus_missing_blocked(self):
+        from data_models import MisleadingTag
+        ok, _ = g.check_tags_hard_error([MisleadingTag.outdated_information,
+                                         MisleadingTag.missing_important_context])
+        self.assertFalse(ok)
+
+    def test_factual_error_passes(self):
+        from data_models import MisleadingTag
+        ok, reason = g.check_tags_hard_error([MisleadingTag.factual_error,
+                                              MisleadingTag.missing_important_context])
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
+    def test_media_manipulation_passes(self):
+        from data_models import MisleadingTag
+        ok, _ = g.check_tags_hard_error([MisleadingTag.manipulated_media])
+        self.assertTrue(ok)
+
+    def test_no_tags_is_backward_compatible(self):
+        ok, reason = g.check_tags_hard_error(None)
+        self.assertTrue(ok)
+        self.assertIn("no tags", reason)
+
+    def test_gate_off_reverts(self):
+        from data_models import MisleadingTag
+        os.environ["TAG_HARD_ERROR_REQUIRED"] = "0"
+        ok, _ = g.check_tags_hard_error([MisleadingTag.missing_important_context])
+        self.assertTrue(ok)
+
+    def test_gate_integration_blocks_soft_only(self):
+        from data_models import MisleadingTag
+        with mock.patch.object(g, "_probe") as probe:
+            res = g.gate("The argument was from 25 August 2024, not this week. "
+                         "https://example.com/x", "post1", context_text=CONTEXT,
+                         tags=[MisleadingTag.missing_important_context])
+        self.assertFalse(res.passed)
+        self.assertIn("tag gate", res.reason)
+        probe.assert_not_called()
+
+
 class HardErrorRanking(unittest.TestCase):
     def test_hard_error_wins_same_claim_band(self):
         import main
