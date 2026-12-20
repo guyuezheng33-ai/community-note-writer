@@ -351,6 +351,17 @@ WRITING RULES:
   a flat factual error ("he killed him" vs "he knocked him out in 25 seconds"). The evaluator's
   claim_opinion score does NOT rescue these: our highest-scoring note (1.495) was exactly an
   "this is not recent" note, and raters still voted it Not Helpful.
+- PREDICTIONS AND RUMOURS ARE NOT NOTE-WORTHY (added 2026-12-20): if the post's load-bearing
+  claim is about the future or is unverified hearsay - "will be released", "is set to launch",
+  "reportedly", "leaked", "unconfirmed", "sources say", "is coming to X", "upcoming", a product
+  or model name that does not exist yet - return "{NO_NOTE_NEEDED}" even if you could tag it
+  factual_error. Nobody can be proven wrong about a prediction, so raters read the note as
+  pedantry: two of our three Not-Helpful notes were exactly this shape (a game-crossover rumour
+  and a nonexistent model name), both tagged factual_error, both rejected.
+- VERIFIABILITY FIRST: the posts that do earn Helpful have ONE specific assertion that ONE
+  primary source kills outright - a number, a date, an identity, an attribution ("X said Y"
+  when X never said it), or a claimed event that did not happen. If you cannot name that single
+  assertion before you start writing, you cannot write a Helpful note about it.
 - NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
   Threads) as a source or write "According to TikTok/Instagram". These are not credible external
   sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social
