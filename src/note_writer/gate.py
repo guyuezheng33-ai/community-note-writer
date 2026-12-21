@@ -371,6 +371,75 @@ def claim_hard_floor() -> float:
     return float(raw) if raw else -2.5
 
 
+def soft_note_daily_cap() -> int:
+    """VOLUME_MODE 下"软档"每天最多几条（0 = 不限）。
+
+    2026-12-21 用户拍板选 C（折中）：保留 VOLUME_MODE，但软标签稿每天封顶 2 条，
+    主攻净 CRH 转正。硬错误标签的稿不受此限额约束。
+    """
+    raw = os.getenv("SOFT_NOTE_DAILY_CAP", "0").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def _event_tags(e: dict) -> list:
+    return [str(t) for t in (e.get("misleading_tags") or [])]
+
+
+def soft_notes_in_window(hours: int = 24, events_path: str | None = None) -> int:
+    """滚动窗口内已提交的"软标签"稿数量（硬错误标签不计）。
+
+    数据源：events.jsonl。submit 事件没有标签，所以用同 post_id 的 llm note 事件回填；
+    找不到就按"软"计（宁可少写，也不放行来历不明的稿）。
+    """
+    path = events_path or os.getenv("EVENTS_PATH") or os.path.join("data", "ops", "events.jsonl")
+    cutoff = time.time() - hours * 3600
+    tags_by_post: dict = {}
+    subs: list = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for ln in fh:
+                try:
+                    e = json.loads(ln)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                ts = e.get("ts") or 0
+                if ts < cutoff - 3600:
+                    continue
+                if e.get("stage") == "llm" and e.get("decision") == "note":
+                    tags_by_post[str(e.get("post_id"))] = _event_tags(e)
+                elif e.get("stage") == "submit" and e.get("decision") == "submitted":
+                    subs.append((float(ts), str(e.get("post_id"))))
+    except OSError:
+        return 0
+    n = 0
+    for ts, pid in subs:
+        if ts < cutoff:
+            continue
+        tags = tags_by_post.get(pid) or []
+        if not any(t in HARD_ERROR_TAGS for t in tags):
+            n += 1
+    return n
+
+
+def check_soft_lane_cap(tags) -> tuple:
+    """软档限额闸：返回 (ok, reason)。tags=None 视为软（无法证明是硬错误）。"""
+    cap = soft_note_daily_cap()
+    if cap <= 0:
+        return True, ""
+    tags_str = None
+    if tags is not None:
+        tags_str = [str(getattr(t, "value", t)) for t in tags]
+    if tags_str is not None and any(t in HARD_ERROR_TAGS for t in tags_str):
+        return True, ""
+    used = soft_notes_in_window()
+    if used >= cap:
+        return False, f"{used}/{cap} soft notes in the last 24h"
+    return True, ""
+
+
 def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
          context_text: str | None = None, mode: str | None = None, tags=None) -> GateResult:
     """Ordered gates: characters -> grounding -> live URL -> tone -> claim floor.
@@ -409,6 +478,11 @@ def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
     tag_ok, tag_reason = check_tags_hard_error(tags)
     if not tag_ok:
         return GateResult(False, f"tag gate: {tag_reason}", char_count=n)
+
+    # 2026-12-21 软档限额（VOLUME_MODE 的配套刹车）：软标签稿每天最多 SOFT_NOTE_DAILY_CAP 条。
+    soft_ok, soft_reason = check_soft_lane_cap(tags)
+    if not soft_ok:
+        return GateResult(False, f"soft lane cap: {soft_reason}", char_count=n)
 
     doubt_on = os.getenv("DOUBT_GATE", "true").strip().lower() != "false"
     if doubt_on:
