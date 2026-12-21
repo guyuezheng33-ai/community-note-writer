@@ -71,6 +71,17 @@ $env:PYTHONUNBUFFERED = '1'
 $env:MIN_NOTE_REQUESTS = $MinNoteRequests
 $env:EXPECTED_POST_HIT_RATE = $ExpectedPostHitRate
 
+# 2026-12-21 根因：计划任务里的 python 没有 HTTPS_PROXY（用户级注册表里只有 NO_PROXY，
+# 两个代理变量是空的），于是 DDG/Bing News 检索全部失败，整轮 14 条候选 13 条报
+# NOT ENOUGH EVIDENCE（events 里 28 次 llm 调用、source_authority 全 0）。xurl 走的是
+# 系统代理设置所以 feed 照常拉得到，很容易误判成"模型太保守"。这里显式给子进程注入
+# 代理，不再依赖注册表或登录会话继承的环境变量；aliyun 域必须留在 NO_PROXY 里，
+# 否则百炼（路线 A 的模型）会被强行走代理并报 SSLEOFError。
+$env:HTTPS_PROXY = 'http://127.0.0.1:7897'
+$env:HTTP_PROXY = 'http://127.0.0.1:7897'
+$env:ALL_PROXY = ''
+$env:NO_PROXY = 'localhost,127.0.0.1,.aliyuncs.com,.aliyun.com,.taobao.com,.alicdn.com'
+
 # 只读 .env 里与调度有关的两个值（不修改 .env）
 $envText = Get-Content -LiteralPath (Join-Path $Repo '.env') -Raw -Encoding UTF8
 $testMode = [regex]::Match($envText, '(?m)^\s*TEST_MODE\s*=\s*(\S+)').Groups[1].Value
