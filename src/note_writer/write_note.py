@@ -298,7 +298,45 @@ def _get_prompt_for_note_writing(post_desc: str, fewshot: str = ""):
         f"\n\nEXAMPLES OF NOTES THAT BECAME CURRENTLY RATED HELPFUL (historical, high quality):\n{fewshot}\n"
         if fewshot else ""
     )
-    volume_block = _volume_override()
+    volume_block = ""  # 2026-12-21：规则改为按开关直接替换正文两段，见 missing_block / verif_block
+    if _volume_mode_enabled():
+        # 2026-12-21：VOLUME_MODE 下不追加"覆盖"，而是直接把这两段换成放行版本。
+        # 之前用末尾 override 覆盖，正文里仍写着 "REJECTED before submission"，自相矛盾。
+        missing_block = (
+            "- MISSING-CONTEXT-ONLY POSTS (VOLUME MODE 2026-12-21: the hard version of this rule is\n"
+            "  SUSPENDED for this run): a note IS allowed when the post's core claim is not literally\n"
+            "  false, but a named wire service, major outlet, fact-checker, government body, or the\n"
+            "  issuing organisation's own page states a LOAD-BEARING fact the post omits or misstates\n"
+            "  about THIS event, and that fact changes what a reader concludes (who did it, when,\n"
+            "  where, how many, how much, or what happened next). Requirements: exactly one named\n"
+            "  outlet with a working https:// link that states the fact in its own words; no\n"
+            "  attribution opener; no 'this is old / not new' framing; neutral wording; at most one\n"
+            "  negation; 210-260 characters. A soft tag alone can ship in this mode. Never pad it: if\n"
+            "  the source says something weaker than your sentence, refuse instead of stretching.\n"
+        )
+        verif_block = (
+            "- VERIFIABILITY (VOLUME MODE 2026-12-21: relaxed to 'name the sentence'): you must be\n"
+            "  able to point at ONE sentence in an opened source that states the fact you are adding,\n"
+            "  nearly word for word. No paraphrase-into-conclusion, no derived distinctions, and no\n"
+            "  doubt-only notes. If that sentence does not exist, refuse.\n"
+        )
+    else:
+        missing_block = (
+            '- MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY (ENFORCED as a hard gate 2026-12-20):\n'
+            '  if the only defect you can name is "missing_important_context" or "outdated_information" -\n'
+            f'  the post\'s core claim is not actually false - return "{NO_NOTE_NEEDED}". A note whose tag\n'
+            '  set contains no factual_error / manipulated_media / disputed_claim_as_fact is REJECTED before\n'
+            '  submission. All our Not-Helpful notes carried that soft label, while the one Helpful note was\n'
+            '  a flat factual error ("he killed him" vs "he knocked him out in 25 seconds"). The evaluator\'s\n'
+            '  claim_opinion score does NOT rescue these: our highest-scoring note (1.495) was exactly an\n'
+            '  "this is not recent" note, and raters still voted it Not Helpful.\n'
+        )
+        verif_block = (
+            '- VERIFIABILITY FIRST: the posts that do earn Helpful have ONE specific assertion that ONE\n'
+            '  primary source kills outright - a number, a date, an identity, an attribution ("X said Y"\n'
+            '  when X never said it), or a claimed event that did not happen. If you cannot name that single\n'
+            '  assertion before you start writing, you cannot write a Helpful note about it.\n'
+        )
     return f"""You are writing a Community Note for a post on X. Follow these rules exactly.
 
 CRITICAL CLASSIFICATION RULE:
@@ -381,14 +419,7 @@ WRITING RULES:
   republications of someone else's story; raters open them and find no primary statement.
   Use the origin outlet's own URL. Two of our three Not-Helpful notes died on exactly this
   (one "According to MSN ...", one citing an openai.com path that does not resolve).
-- MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY (ENFORCED as a hard gate 2026-12-20):
-  if the only defect you can name is "missing_important_context" or "outdated_information" -
-  the post's core claim is not actually false - return "{NO_NOTE_NEEDED}". A note whose tag
-  set contains no factual_error / manipulated_media / disputed_claim_as_fact is REJECTED before
-  submission. All our Not-Helpful notes carried that soft label, while the one Helpful note was
-  a flat factual error ("he killed him" vs "he knocked him out in 25 seconds"). The evaluator's
-  claim_opinion score does NOT rescue these: our highest-scoring note (1.495) was exactly an
-  "this is not recent" note, and raters still voted it Not Helpful.
+{missing_block}
 - PREDICTIONS AND RUMOURS ARE NOT NOTE-WORTHY (added 2026-12-20): if the post's load-bearing
   claim is about the future or is unverified hearsay - "will be released", "is set to launch",
   "reportedly", "leaked", "unconfirmed", "sources say", "is coming to X", "upcoming", a product
@@ -396,10 +427,7 @@ WRITING RULES:
   factual_error. Nobody can be proven wrong about a prediction, so raters read the note as
   pedantry: two of our three Not-Helpful notes were exactly this shape (a game-crossover rumour
   and a nonexistent model name), both tagged factual_error, both rejected.
-- VERIFIABILITY FIRST: the posts that do earn Helpful have ONE specific assertion that ONE
-  primary source kills outright - a number, a date, an identity, an attribution ("X said Y"
-  when X never said it), or a claimed event that did not happen. If you cannot name that single
-  assertion before you start writing, you cannot write a Helpful note about it.
+{verif_block}
 - NEVER cite a social/UGC platform (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit,
   Threads) as a source or write "According to TikTok/Instagram". These are not credible external
   sources to raters and reliably earn Not-Helpful ratings. If the only links you found are social
