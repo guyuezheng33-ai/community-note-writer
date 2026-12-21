@@ -139,6 +139,43 @@ def _media_notes_enabled() -> bool:
     return os.getenv("MEDIA_NOTES", "true").strip().lower() not in ("false", "0", "no")
 
 
+def _volume_mode_enabled() -> bool:
+    """VOLUME_MODE: 12-21 起加的可回滚开关。
+
+    官方领奖门槛实测是"每周至少 35 条 note、8 周里满足 6 周"（12-21 复核
+    https://wsdmcup2027.github.io/），不是此前误记的 100 条/周。要满足它需要
+    每天 5-7 条，而 12-20 加的两条规则（MISSING-CONTEXT-ONLY 硬闸、
+    VERIFIABILITY FIRST）把产量压到了 1 条/天。这个开关只放松这两条，
+    其余规则（开头归因、聚合宿主、预测/传闻、语言匹配、长度、共识）一条不动。
+    """
+    return os.getenv("VOLUME_MODE", "false").strip().lower() in ("true", "1", "yes")
+
+
+def _volume_override() -> str:
+    if not _volume_mode_enabled():
+        return ""
+    return """
+VOLUME MODE OVERRIDE (2026-12-21; it touches ONLY the two sections named below):
+1) "MISSING-CONTEXT-ONLY POSTS ARE NOT NOTE-WORTHY" is RELAXED. You MAY write a note when the
+   post's core claim is not literally false, provided a named wire service, major outlet,
+   fact-checker, government body, or the issuing organisation's own page states a LOAD-BEARING
+   fact that the post omits or misstates ABOUT THIS EVENT, and that fact changes what a reader
+   concludes (who did it, when, where, how many, how much, or what actually happened next).
+2) "VERIFIABILITY FIRST" is RELAXED to "name the sentence": you must still be able to point at
+   ONE sentence in an opened source that states the fact you are adding, nearly word for word.
+   No paraphrase-into-conclusion, no derived distinctions, no "no evidence found" shrugs.
+
+Hard requirements for any note written under this override: one named outlet with a working
+https:// link that states the fact in its own words; no "According to ..." opener; no
+"this is old / not new" framing as the note's point; neutral wording with at most one negation;
+210-260 characters.
+
+Still refuse (NO_NOTE_NEEDED): opinion or values disputes, jokes, predictions and rumours,
+merely unfamiliar media, name/title/place variants, posts whose only defect is tone, and any
+case where the source states something weaker than what you plan to write.
+"""
+
+
 def _resolve_note_tags(response: dict, post_with_context) -> list:
     """按媒体成因收敛标签数。
 
@@ -261,6 +298,7 @@ def _get_prompt_for_note_writing(post_desc: str, fewshot: str = ""):
         f"\n\nEXAMPLES OF NOTES THAT BECAME CURRENTLY RATED HELPFUL (historical, high quality):\n{fewshot}\n"
         if fewshot else ""
     )
+    volume_block = _volume_override()
     return f"""You are writing a Community Note for a post on X. Follow these rules exactly.
 
 CRITICAL CLASSIFICATION RULE:
@@ -448,7 +486,7 @@ win ratings fast or it is wasted.
 OFFICIAL QUALITY BAR (from Community Notes guidance):
 - Helpful notes: {_OFFICIAL_HELPFUL}
 - Avoid every unhelpful trait: {_OFFICIAL_UNHELPFUL}
-{rating_block}{fewshot_block}
+{rating_block}{fewshot_block}{volume_block}
 Post:
 
     {post_desc}
