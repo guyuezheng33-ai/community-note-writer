@@ -117,3 +117,29 @@ def test_insufficient_credits_opens_cooldown(monkeypatch):
     assert H.available() is False
     assert H.cooldown_remaining() > 0
     H._COOLDOWN_UNTIL = 0.0
+
+
+def test_page_excerpt_picks_sentence_with_query_terms(monkeypatch):
+    """Page text is what lets the writer see the deciding figure."""
+    from note_writer import research as R
+
+    html = ("<html><body><p>Welcome to our site.</p>"
+            "<p>Consumer prices rose 2.6% year over year in November 2026, "
+            "the Bureau of Labor Statistics said.</p>"
+            "<p>Other unrelated marketing copy goes here.</p></body></html>")
+
+    def fake_page(url, timeout):
+        return html
+
+    got = R.page_excerpt("https://www.bls.gov/x", ["consumer", "prices", "inflation"],
+                         page_fetch=fake_page)
+    assert "2.6%" in got and "Bureau of Labor Statistics" in got
+
+
+def test_page_excerpt_caches_and_fails_soft():
+    from note_writer import research as R
+
+    R._EXCERPT_CACHE.clear()
+    assert R.page_excerpt("https://example.com/x", ["t"], page_fetch=lambda u, t: "") == ""
+    def boom(u, t): raise RuntimeError("nope")
+    assert R.page_excerpt("https://example.com/y", ["t"], page_fetch=boom) == ""

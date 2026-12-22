@@ -892,6 +892,67 @@ _PROBE_HEADERS = {
 }
 
 
+_EXCERPT_CACHE: dict[tuple, str] = {}
+_EXCERPT_MAX_BYTES = 200_000
+
+
+def _split_sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text or "") if s.strip()]
+
+
+def page_excerpt(url: str, terms: list[str], limit: int = 220,
+                 timeout: int = 8, page_fetch=None) -> str:
+    """抓取来源页面正文，取"最相关的一句 + 上下文"作为 prompt 里的证据摘要。
+
+    2026-12-23 实测：bing 通道只给标题不给摘要，模型拿到 4 个官方一手域名仍判
+    NOT ENOUGH EVIDENCE —— 它手上没有可读的证据文本。这里补的是**来源页面原文**
+    （不是任何模型的合成叙述），所以 grounding 校验数字时面对的仍是真实页面文本。
+    只读前 200KB + (5, timeout) 超时，避免 12-16 那种"服务器持续滴字节拖成挂死"。
+    命中进门 is_200 预检之后的来源，失败一律返回空串、不伪造。
+    """
+    key = (url, tuple(terms), limit)
+    if key in _EXCERPT_CACHE:
+        return _EXCERPT_CACHE[key]
+    html_text = ""
+    try:
+        if page_fetch is not None:
+            html_text = page_fetch(url, timeout) or ""
+        else:
+            import requests
+
+            r = requests.get(url, timeout=(5, timeout), headers=_PROBE_HEADERS,
+                             stream=True, allow_redirects=True)
+            try:
+                if r.status_code != 200:
+                    return ""
+                raw = r.raw.read(_EXCERPT_MAX_BYTES, decode_content=True)
+                html_text = raw.decode(r.encoding or "utf-8", "ignore")
+            finally:
+                r.close()
+    except Exception:  # noqa: BLE001 - 证据摘要只是增量信息，任何失败都不影响主流程
+        return ""
+    text = _clean_text(html_text)
+    if not text:
+        return ""
+    low_terms = [t.lower() for t in terms if t and len(t) > 2]
+    best, best_score, best_idx = "", 0, -1
+    sents = _split_sentences(text)
+    for idx, sent in enumerate(sents):
+        if not 40 <= len(sent) <= 400:
+            continue
+        hits = sum(1 for t in low_terms if t in sent.lower())
+        digits = len(re.findall(r"\d+", sent))
+        score = hits * 2 + min(digits, 6)
+        if score > best_score:
+            best, best_score, best_idx = sent, score, idx
+    if not best:
+        return ""
+    # 带上前后各一句，让模型看到数字的语境（主语/时间/单位往往在邻句）。
+    ctx = " ".join(sents[max(0, best_idx - 1):best_idx + 2])[:limit]
+    _EXCERPT_CACHE[key] = ctx
+    return ctx
+
+
 @lru_cache(maxsize=512)
 def url_is_200(url: str, timeout: int = 8) -> bool:
     """检索层预检：只有真实 HTTP 200 才进入 prompt。异常一律判 False。
@@ -1102,6 +1163,24 @@ def research_urls(
     if len(found_src) != before_social:
         reasons.append(f"social_sources_dropped {before_social - len(found_src)}")
     found_src = rank_sources(found_src)
+    # 2026-12-23：排名靠前但**没有摘要**的来源，补一段页面原文（bing 通道只回标题，
+    # 模型拿 4 个官方域名仍判 NOT ENOUGH EVIDENCE）。只补前 N 条、只补权威/核查站组，
+    # 判据零放宽：URL 已在上面过 200 预检，原文只是让模型看得到证据句。
+    excerpt_on = os.getenv("RESEARCH_PAGE_EXCERPT", "true").strip().lower() not in ("false", "0", "no")
+    isolated_run = web_fetch is not None or provider_fetch is not None
+    if excerpt_on and not isolated_run and found_src:
+        try:
+            top_n = max(0, int(os.getenv("RESEARCH_EXCERPT_TOP") or 4))
+        except ValueError:
+            top_n = 4
+        filled = 0
+        for s in [x for x in found_src if source_rank(x) <= 1 and not x.snippet][:top_n]:
+            ex = page_excerpt(s.url, queries[:6])
+            if ex:
+                s.snippet = ex
+                filled += 1
+        if filled:
+            reasons.append(f"page_excerpt filled {filled}")
     fc_hits, auth_hits, weak_only = source_quality_counts(found_src)
     reason = "; ".join(reasons) if found_src else ("no external urls: " + "; ".join(reasons))
     # 全通道失败时显式标记检索服务不可用，避免被误读成"query 不好/证据真的不够"。
