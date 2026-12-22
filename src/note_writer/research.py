@@ -48,6 +48,10 @@ class ResearchResult:
     factcheck_hits: int = 0
     authoritative_hits: int = 0
     weak_only: bool = False
+    # Task-API engines (Harnyx) return a synthesised, cited answer. 2026-12-23
+    # probe: 11 citations + refusal, because only bare URLs reached the prompt.
+    # The brief is context (not a citable source); URLs are still gate-checked.
+    brief: str = ""
 
     @property
     def ok(self) -> bool:
@@ -733,12 +737,37 @@ _DOWN_AFTER = 2
 # prerequisite ("Harnyx API as primary research engine").
 _ENGINE_BACKENDS = {"harnyx"}
 
+# Last synthesised answer returned by a task-API engine, consumed by research_urls.
+LAST_ENGINE_BRIEF: dict[str, str] = {"brief": "", "backend": ""}
 
-def _engine_sources(name: str, query: str, attempts: list[str]) -> list[SourceItem]:
+
+def _engine_query(name: str, query: str, claim: str | None) -> str:
+    """Shape the task-API input.
+
+    The keyword ``query`` ("FED WILL INTO MARKETS" style) gives a research
+    agent too little to work with; the post itself carries the claim and the
+    figure that has to be confirmed. Ask for verification with citation, so the
+    returned excerpts can contain the exact number instead of generic context.
+    """
+    if not claim:
+        return query
+    body = re.sub(r"\s+", " ", claim).strip()[:700]
+    if name == "harnyx":
+        return (
+            "Verify this social-media claim with authoritative sources "
+            "(official statistics, government/primary documents, and fact-checkers "
+            "first) and quote the exact figures with citations: " + body
+        )
+    return query
+
+
+def _engine_sources(name: str, query: str, attempts: list[str],
+                    claim: str | None = None) -> list[SourceItem]:
     """Run a task-API engine and convert its citations into SourceItems."""
     if name == "harnyx":
         try:
-            from .harnyx import citation_sources, research as harnyx_research, available as harnyx_available
+            from .harnyx import (brief as harnyx_brief, citation_sources,
+                                 research as harnyx_research, available as harnyx_available)
         except Exception as exc:  # noqa: BLE001 - optional dependency
             attempts.append(f"harnyx:import_error({type(exc).__name__})")
             WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
@@ -749,7 +778,7 @@ def _engine_sources(name: str, query: str, attempts: list[str]) -> list[SourceIt
             WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
                                      attempts="; ".join(attempts))
             return []
-        result = harnyx_research(query)
+        result = harnyx_research(_engine_query(name, query, claim))
         if not result:
             from . import harnyx as _harnyx
             _BACKEND_FAILS[name] = _BACKEND_FAILS.get(name, 0) + 1
@@ -759,6 +788,8 @@ def _engine_sources(name: str, query: str, attempts: list[str]) -> list[SourceIt
             return []
         items = [SourceItem(url=s["url"], title=s.get("title", ""), snippet=s.get("snippet", ""))
                  for s in citation_sources(result)]
+        LAST_ENGINE_BRIEF["brief"] = harnyx_brief(result)
+        LAST_ENGINE_BRIEF["backend"] = name
         attempts.append(f"harnyx:citations({len(items)})")
         WEB_SEARCH_STATUS.update(last="ok" if items else "harnyx:no_citations",
                                  backend=name, attempts="; ".join(attempts))
@@ -767,7 +798,8 @@ def _engine_sources(name: str, query: str, attempts: list[str]) -> list[SourceIt
     return []
 
 
-def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[SourceItem]:
+def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
+                       claim: str | None = None) -> list[SourceItem]:
     """按 SEARCH_BACKENDS（默认 bingnews,ddg）依次检索，返回首个非空来源列表。
 
     失败返回空，不伪造。WEB_SEARCH_STATUS 记录最后尝试的后端与健康度，
@@ -796,12 +828,20 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[So
     attempts: list[str] = []
     for name in backends:
         if name in _ENGINE_BACKENDS:
+            # 测试隔离约定：调用方注入 web_fetch 表示"不要碰真实网络"。任务式引擎
+            # 只能走网络（urllib），所以此时一律跳过——否则某个先加载 .env 的用例
+            # 会把 HARNYX_API_KEY/SEARCH_BACKENDS 泄漏给后面的用例，让全量套件挂在
+            # 一次真实任务轮询上（2026-12-23 实测：全量跑到 84% 停在
+            # test_search_providers 之后的第一个用例）。
+            if web_fetch is not None:
+                attempts.append(f"{name}:skipped_stub_fetch")
+                continue
             if _BACKEND_FAILS.get(name, 0) >= _DOWN_AFTER:
                 attempts.append(f"{name}:skipped_down")
                 WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
                                          attempts="; ".join(attempts))
                 continue
-            items = _engine_sources(name, query, attempts)
+            items = _engine_sources(name, query, attempts, claim=claim)
             if items:
                 _BACKEND_FAILS[name] = 0
                 WEB_SEARCH_STATUS.update(last="ok", backend=name,
@@ -914,10 +954,12 @@ def research_urls(
 
     reasons: list[str] = []
     found_src: list[SourceItem] = []
+    LAST_ENGINE_BRIEF["brief"] = ""
+    LAST_ENGINE_BRIEF["backend"] = ""
 
     # 主路径：web search，多词 query（DDG 支持多词，能拿权威外部来源）。
     web_query = build_web_query(post_text, words=queries)
-    web_sources = web_search_sources(web_query, web_fetch=web_fetch)
+    web_sources = web_search_sources(web_query, web_fetch=web_fetch, claim=post_text)
     found_src.extend(web_sources)
     search_health = WEB_SEARCH_STATUS.get("last", "unknown")
     if web_sources:
@@ -1081,6 +1123,7 @@ def research_urls(
         urls=[s.url for s in found_src], queries=all_queries,
         reason=reason, available=True, sources=found_src,
         factcheck_hits=fc_hits, authoritative_hits=auth_hits, weak_only=weak_only,
+        brief=LAST_ENGINE_BRIEF.get("brief", ""),
     )
 
 
@@ -1113,4 +1156,13 @@ def format_sources_block(result: ResearchResult) -> str:
     else:
         # 兼容直接构造 ResearchResult(urls=[...]) 的调用方：没有摘要就只给 URL。
         lines.extend(f"- {u}" for u in result.urls)
+    if result.brief:
+        # 任务式引擎（Harnyx）的合成答案：给模型定位事实与数字，但它是**二手叙述**，
+        # 不是可引用来源——prompt 明确要求只引用上面列出的真实 URL。数字仍要过
+        # grounding（来源串/本段文本可见或带归因），URL 仍要过 gate 逐条 200。
+        lines.append(
+            "\nResearch brief from the external research engine "
+            "(secondary summary, NOT a citable source — cite only the URLs above):\n"
+            + result.brief
+        )
     return "\n".join(lines)

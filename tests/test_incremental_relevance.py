@@ -29,7 +29,7 @@ RELATED = SourceItem(
 class TestIncrementalRelevance(TestCase):
     def _run(self, incremental, filter_on="true"):
         """factcheck 增量返回 unrelated+related；主 web_query 返回空。"""
-        def fake_ws(q, web_fetch=None, timeout=25):
+        def fake_ws(q, web_fetch=None, timeout=25, claim=None):
             if "fact check" in q:
                 return [UNRELATED, RELATED]
             return []

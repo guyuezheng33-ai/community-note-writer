@@ -66,6 +66,13 @@ def run_xurl(
     resolved = list(cmd)
     if resolved and resolved[0] == "xurl":
         resolved[0] = resolve_xurl()
+    # 2026-12-23 OAuth2 迁移预留：X 将于 2027-01-31 停用 OAuth 1.0a（官方公告 12-05），
+    # 且 GET /2/notes/quota 与 POST /2/notes/evaluate 只接受 OAuth2 用户 token。
+    # 配了 XURL_APP 就按该 app 走 `xurl --app <name>`；不配则行为与迁移前完全一致，
+    # 回滚只需删掉这个环境变量。
+    app = (os.getenv("XURL_APP") or "").strip()
+    if app and "--app" not in resolved:
+        resolved = [resolved[0], "--app", app] + resolved[1:]
     attempts = max(1, retries + 1)
     last_exc: subprocess.CalledProcessError | None = None
     for attempt in range(attempts):

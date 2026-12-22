@@ -1,0 +1,69 @@
+"""Tests for the 2026-12-23 research-quality fix.
+
+Probe on a real post: Harnyx returned 11 citations and the writer still
+refused with NOT ENOUGH EVIDENCE, because the prompt only ever saw bare URLs.
+These tests lock in the two changes that address it:
+  1. the task-API engine is asked a claim-shaped question, not a keyword bag;
+  2. the engine's synthesised answer reaches the prompt as a clearly labelled
+     secondary brief (not a citable source).
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from note_writer import research  # noqa: E402
+from note_writer.harnyx import brief, citation_sources  # noqa: E402
+
+
+def test_engine_query_uses_claim_for_harnyx():
+    q = research._engine_query(
+        "harnyx", "FED WILL INTO MARKETS", "The Fed will buy $10 billion in bonds."
+    )
+    assert q.startswith("Verify this social-media claim")
+    assert "$10 billion" in q
+
+
+def test_engine_query_falls_back_to_keywords_without_claim():
+    assert research._engine_query("harnyx", "fed markets", None) == "fed markets"
+    assert research._engine_query("harnyx", "fed markets", "") == "fed markets"
+
+
+def test_engine_query_truncates_long_claim():
+    q = research._engine_query("harnyx", "kw", "x" * 2000)
+    assert len(q) <= 700 + 200
+
+
+def test_brief_reads_output_and_honours_limit(monkeypatch):
+    monkeypatch.setenv("HARNYX_BRIEF_CHARS", "50")
+    assert brief({"output": "A" * 80}) == "A" * 50
+    monkeypatch.setenv("HARNYX_BRIEF_CHARS", "0")
+    assert brief({"output": "kept"}) == ""
+    assert brief(None) == ""
+
+
+def test_citation_sources_uses_env_snippet_chars(monkeypatch):
+    monkeypatch.setenv("HARNYX_SNIPPET_CHARS", "600")
+    res = {"task_id": "t1", "citations": [
+        {"url": "https://www.bls.gov/x", "title": "BLS", "excerpts": ["E" * 900]},
+    ]}
+    items = citation_sources(res)
+    assert items[0]["snippet"] == "E" * 600
+
+
+def test_format_sources_block_includes_labelled_brief():
+    r = research.ResearchResult(
+        urls=["https://www.bls.gov/x"], available=True,
+        sources=[research.SourceItem(url="https://www.bls.gov/x", title="BLS")],
+        brief="Payrolls rose 150,000 in November (secondary summary).",
+    )
+    block = research.format_sources_block(r)
+    assert "https://www.bls.gov/x" in block
+    assert "Research brief" in block
+    assert "NOT a citable source" in block
+    assert "Payrolls rose 150,000" in block
+
+
+def test_format_sources_block_without_brief_is_unchanged():
+    r = research.ResearchResult(urls=["https://www.bls.gov/x"], available=True)
+    assert "Research brief" not in research.format_sources_block(r)

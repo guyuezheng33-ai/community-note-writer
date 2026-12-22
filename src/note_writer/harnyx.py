@@ -158,8 +158,37 @@ def research(query: str, artifact: str | None = None, deadline_sec: float | None
     return out
 
 
-def citation_sources(result: dict | None, limit: int = 12, snippet_chars: int = 240) -> list[dict]:
+def _snippet_chars() -> int:
+    try:
+        return max(80, int(os.getenv("HARNYX_SNIPPET_CHARS") or 240))
+    except ValueError:
+        return 240
+
+
+def brief(result: dict | None, chars: int | None = None) -> str:
+    """Return the engine's synthesised answer, truncated, for prompt context.
+
+    Why: the task API already answers the question with figures and cites them;
+    throwing that away and passing bare URLs is what made the writer refuse with
+    "NOT ENOUGH EVIDENCE" while 11 citations sat unused (probe 2026-12-23).
+    This text is *not* a source: the prompt says to cite only the listed URLs.
+    """
+    if not result:
+        return ""
+    if chars is None:
+        try:
+            chars = max(0, int(os.getenv("HARNYX_BRIEF_CHARS") or 900))
+        except ValueError:
+            chars = 900
+    if chars <= 0:
+        return ""
+    return (result.get("output") or "").strip()[:chars]
+
+
+def citation_sources(result: dict | None, limit: int = 12, snippet_chars: int | None = None) -> list[dict]:
     """Flatten citations into {url, title, snippet} dicts for the search layer."""
+    if snippet_chars is None:
+        snippet_chars = _snippet_chars()
     if not result:
         return []
     items: list[dict] = []

@@ -293,6 +293,20 @@ citations. HARD CONSTRAINTS:
    the provided sources. Every number in the note must either appear verbatim in
    the provided source text or immediately follow an attribution
    ("According to X, ..."). Only state facts the provided sources actually support.
+3b. A "Research brief from the external research engine" section may also be
+   present. It is a SECONDARY summary produced from the listed URLs. Use it to
+   locate the exact figure or fact that decides the claim, and to see which URL
+   supports it — but never cite the brief itself, never reuse its wording as a
+   source name, and never add a number that is neither in the excerpts nor
+   attributed ("According to <named source>, ...").
+3c. Primary/official domains in the list (bls.gov, bea.gov, census.gov,
+   treasury.gov, federalreserve.gov, sec.gov, cdc.gov, nih.gov, fda.gov, who.int,
+   imf.org, oecd.org, europa.eu, ecb.europa.eu, gov.uk, congress.gov,
+   whitehouse.gov, …) are the STRONGEST evidence available to Community Notes.
+   When such a source (or its excerpt / its citation in the brief) states the
+   figure that settles the claim, that IS enough evidence: write the note
+   instead of returning "NOT ENOUGH EVIDENCE". Reserve refusal for the case
+   where no listed source actually addresses the claim.
 4. If the provided sources support a concrete correction to the post's specific
    claim, WRITE THE NOTE (this is a submission run, not a refusal-only dry-run).
    The note MUST contain a SPECIFIC, FACT-BEARING verdict on the post's claim:

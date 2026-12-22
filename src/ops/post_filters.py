@@ -121,12 +121,23 @@ def filter_reach(posts: list) -> tuple[list, int]:
     """
     floor = _env_int("MIN_IMPRESSIONS", 0)
     ph_floor = _env_int("MIN_IMPRESSIONS_PER_HOUR", 0)
+    # 2026-12-23：带 note request 的帖单独给一条更低的曝光门槛。
+    # 依据当晚实测：真实 feed 200 条里有 97 条带 >=1 request，但经过 48h 龄窗和
+    # 500k 曝光门槛后只剩 1 条 —— reach 与 request 几乎互斥（爆款帖很少有人喊缺上下文，
+    # 喊缺上下文的帖往往不是爆款）。整轮因此空转，W2 交不上量。
+    # 未设置（-1）时行为与旧代码逐字相同。
+    req_floor = _env_int("MIN_IMPRESSIONS_WITH_REQUEST", -1)
+    # 两个主口径都关掉时，豁免口径一律不生效：它只能"额外放行"，绝不单独变成筛子。
     if floor <= 0 and ph_floor <= 0:
         return posts, 0
     kept = []
     for p in posts:
         v = _impressions(p)
         if v is None:
+            kept.append(p)
+            continue
+        if req_floor > 0 and v >= req_floor and len(
+                getattr(p, "note_request_suggestions", None) or []) >= 1:
             kept.append(p)
             continue
         if floor > 0 and v >= floor:
