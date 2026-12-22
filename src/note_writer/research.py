@@ -728,6 +728,44 @@ _BACKEND_HEALTH = {
 _BACKEND_FAILS: dict[str, int] = {}
 _DOWN_AFTER = 2
 
+# Task-API engines (no page fetch / no HTML parse). Currently Harnyx only:
+# one call returns a cited answer, which is also the WSDM side-prize
+# prerequisite ("Harnyx API as primary research engine").
+_ENGINE_BACKENDS = {"harnyx"}
+
+
+def _engine_sources(name: str, query: str, attempts: list[str]) -> list[SourceItem]:
+    """Run a task-API engine and convert its citations into SourceItems."""
+    if name == "harnyx":
+        try:
+            from .harnyx import citation_sources, research as harnyx_research, available as harnyx_available
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            attempts.append(f"harnyx:import_error({type(exc).__name__})")
+            WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
+                                     attempts="; ".join(attempts))
+            return []
+        if not harnyx_available():
+            attempts.append("harnyx:no_api_key")
+            WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
+                                     attempts="; ".join(attempts))
+            return []
+        result = harnyx_research(query)
+        if not result:
+            from . import harnyx as _harnyx
+            _BACKEND_FAILS[name] = _BACKEND_FAILS.get(name, 0) + 1
+            attempts.append(f"harnyx:task_failed({(_harnyx.LAST_ERROR or 'unknown')[:120]})")
+            WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
+                                     attempts="; ".join(attempts))
+            return []
+        items = [SourceItem(url=s["url"], title=s.get("title", ""), snippet=s.get("snippet", ""))
+                 for s in citation_sources(result)]
+        attempts.append(f"harnyx:citations({len(items)})")
+        WEB_SEARCH_STATUS.update(last="ok" if items else "harnyx:no_citations",
+                                 backend=name, attempts="; ".join(attempts))
+        return items
+    attempts.append(f"{name}:unknown_engine")
+    return []
+
 
 def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[SourceItem]:
     """按 SEARCH_BACKENDS（默认 bingnews,ddg）依次检索，返回首个非空来源列表。
@@ -753,10 +791,23 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25) -> list[So
     backends = [
         b.strip().lower()
         for b in os.getenv("SEARCH_BACKENDS", "bingnews,ddg").split(",")
-        if b.strip().lower() in _BACKEND_FETCH
+        if b.strip().lower() in _BACKEND_FETCH or b.strip().lower() in _ENGINE_BACKENDS
     ] or ["bingnews", "ddg"]
     attempts: list[str] = []
     for name in backends:
+        if name in _ENGINE_BACKENDS:
+            if _BACKEND_FAILS.get(name, 0) >= _DOWN_AFTER:
+                attempts.append(f"{name}:skipped_down")
+                WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
+                                         attempts="; ".join(attempts))
+                continue
+            items = _engine_sources(name, query, attempts)
+            if items:
+                _BACKEND_FAILS[name] = 0
+                WEB_SEARCH_STATUS.update(last="ok", backend=name,
+                                         attempts="; ".join(attempts))
+                return items
+            continue
         if _BACKEND_FAILS.get(name, 0) >= _DOWN_AFTER:
             attempts.append(f"{name}:skipped_down")
             WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name, attempts="; ".join(attempts))

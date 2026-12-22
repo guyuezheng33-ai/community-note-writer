@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 import dotenv
 
 from cnapi import author_context
+from cnapi import oauth2
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
@@ -188,6 +189,62 @@ def _state_path() -> str:
 
 def _log_path() -> str:
     return os.getenv("OPS_LOG_PATH") or os.path.join(_PROJECT_ROOT, telemetry.DEFAULT_LOG_PATH)
+
+
+# --- 官方额度闸（2026-12-23）------------------------------------------------
+# GET /2/notes/quota 只认 OAuth2 user token，返回真实 daily_writing_limit /
+# notes_written_in_past_24_hours / remaining_quota / can_write_notes。本地
+# rolling_window 是自己数出来的估算值（.env 里 SERVER_WINDOW_LIMIT=5 只是抄了
+# 一次实测值），一旦官方上调/下调就失准；实测 12-23 官方上限是 5，而本地配置
+# 写的是 10，按 10 跑会把 5 条之后的尝试全撞成 403（每次 403 还会触发
+# submit_guard 收紧当日上限）。所以以官方值为准，本地值只在拿不到官方值时兜底。
+def _official_quota_enabled() -> bool:
+    return os.getenv("OFFICIAL_QUOTA_GATE", "true").strip().lower() not in ("false", "0", "no")
+
+
+def _official_quota(ctx, ttl: float = 120.0) -> dict | None:
+    """官方额度（按 run 缓存 ``ttl`` 秒）。None = 拿不到（fail-open，退回本地口径）。
+
+    必须在 ctx["lock"] 之外调用：这里自己加锁读缓存，重入会死锁。
+    """
+    if not _official_quota_enabled() or not isinstance(ctx, dict):
+        return None
+    now = time.time()
+    with ctx["lock"]:
+        cached = ctx.get("official_quota")
+    if cached and now - float(cached.get("_ts") or 0) <= ttl:
+        return cached
+    data = oauth2.get_quota()
+    if data is None:
+        return None
+    cached = dict(data)
+    cached["_ts"] = now
+    with ctx["lock"]:
+        ctx["official_quota"] = cached
+    _log(ctx, "quota", "-", decision="observed",
+         daily_writing_limit=data.get("daily_writing_limit"),
+         notes_written_in_past_24_hours=data.get("notes_written_in_past_24_hours"),
+         remaining_quota=data.get("remaining_quota"),
+         can_write_notes=data.get("can_write_notes"))
+    return cached
+
+
+def _official_quota_reason(quota: dict | None) -> str | None:
+    """额度用尽时返回原因字符串；还有额度或未知时返回 None。"""
+    if not quota:
+        return None
+    if quota.get("can_write_notes") is False:
+        return "official_quota:can_write_notes=false"
+    raw = quota.get("remaining_quota")
+    if raw is None:
+        return None
+    try:
+        remaining = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if remaining <= 0:
+        return "official_quota_exhausted:0"
+    return None
 
 
 # 单一配置映射表：记账模型名与启动 key 校验必须走同一份定义。
@@ -779,6 +836,17 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
             _log(ctx, "submit", post_id, decision=decision, reason=reason)
             return (decision, reason)
 
+        # 官方额度闸（2026-12-23）：本地 rolling_window 的上限是估算值，官方
+        # /2/notes/quota 才是真的。remains=0 时起草再漂亮也只能 403，白烧
+        # N 次 LLM + evaluate。test_mode 不计入官方 live 计数，故只挡 live。
+        if not test_mode:
+            q_reason = _official_quota_reason(_official_quota(ctx))
+            if q_reason:
+                lines.append(f"\n*SKIPPED — OFFICIAL QUOTA*: {q_reason}\n")
+                print("".join(lines) + "\n")
+                _log(ctx, "submit", post_id, decision="blocked", reason=q_reason)
+                return ("blocked", q_reason)
+
     n = ctx.get("candidates", 1)
     notes, first = _draft_candidates(post, n, ctx)
 
@@ -790,8 +858,14 @@ def _worker(post: PostWithContext, dry_run: bool = False, test_mode: bool = True
         print("".join(lines) + "\n")
         _log(ctx, "submit", post_id, decision="skip",
              reason=(first.refusal or first.error or "no note") if first else "no result")
-        with ctx["lock"]:
-            quota.mark_attempted(ctx["state"], post_id)
+        # 2026-12-23：error（网络 3 次重试失败 / 400 DataInspectionFailed / Access denied）
+        # 不是"这条帖不值得写"的判断结果，不该像拒答一样永久消耗候选。
+        # attempted 按设计永不回收，把这些帖记进去等于把一次基础设施抖动变成本轮永久损失：
+        # 12-20 09:08-09:10 五条网络错误、12-21 17:10 与 12-22 17:20 的 DataInspectionFailed
+        # 都走了这里。只有真正的拒答（refusal）才记 attempted，判据不变。
+        if not (first and first.error):
+            with ctx["lock"]:
+                quota.mark_attempted(ctx["state"], post_id)
         return ("skip", (first.refusal or first.error or "no note") if first else "no result")
 
     note, g = _best_gated_candidate(
@@ -931,6 +1005,17 @@ def _flush_reserve(ctx, test_mode: bool) -> list[tuple]:
 def _submit_one(post: PostWithContext, note, g, ctx, test_mode: bool, lines: list[str]):
     """reserve → submit → commit/拒绝记账。_worker 与储备补交共用同一条提交路径。"""
     post_id = post.post.post_id
+    # 提交前再核对一次官方额度（45s 缓存）：起草一条要几分钟，并发 worker
+    # 期间官方 remaining 可能已经被用光，此时 reserve 会成功但 submit 必 403。
+    # 403 会触发 submit_guard 收紧当日上限，代价比直接放过一条候选更贵。
+    if not test_mode and ctx.get("allow_submit", True):
+        q_reason = _official_quota_reason(_official_quota(ctx, ttl=45.0))
+        if q_reason:
+            lines.append(f"\n*SKIPPED — OFFICIAL QUOTA*: {q_reason}\n")
+            print("".join(lines) + "\n")
+            _log(ctx, "submit", post_id, decision="blocked", reason=q_reason,
+                 claim_score=getattr(g, "claim_opinion_score", None))
+            return ("blocked", q_reason)
     # Reserve under the lock so concurrent workers cannot both pass the cap.
     state, lock = ctx["state"], ctx["lock"]
     run_cap = int(ctx.get("run_cap") or 0)

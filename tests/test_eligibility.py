@@ -24,6 +24,15 @@ def _calendar_mode(test: unittest.TestCase) -> None:
     test.addCleanup(lambda: os.environ.pop("WINDOW_QUOTA", None))
 
 
+def _window_limit(test: unittest.TestCase, limit: int) -> None:
+    """固定窗口上限，避免用例依赖 .env 的 SERVER_WINDOW_LIMIT（2026-12-23 起
+    真实上限是 5，.env 已改成 5，读环境的用例会跟着漂）。"""
+    old = os.environ.get("SERVER_WINDOW_LIMIT")
+    os.environ["SERVER_WINDOW_LIMIT"] = str(limit)
+    test.addCleanup(lambda: os.environ.pop("SERVER_WINDOW_LIMIT", None) if old is None
+                    else os.environ.__setitem__("SERVER_WINDOW_LIMIT", old))
+
+
 def state_with_daily(rate: int, start: date, days: int) -> QuotaState:
     st = QuotaState()
     for i in range(days):
@@ -159,6 +168,7 @@ class Alerts(unittest.TestCase):
 
     def test_format_line_new_day_without_server_cap_uses_local(self):
         # 新 UTC 日 day_caps 已重置：尚无 403，按本地 cap 10 给常规预警。
+        _window_limit(self, 10)
         st = QuotaState()
         st.day_caps["2026-12-12"] = 5  # 旧的一天，不是今天
         line = el.format_line(st, datetime(2026, 12, 13, tzinfo=UTC), cap=10)
