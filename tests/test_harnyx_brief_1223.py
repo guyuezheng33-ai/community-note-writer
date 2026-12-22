@@ -67,3 +67,27 @@ def test_format_sources_block_includes_labelled_brief():
 def test_format_sources_block_without_brief_is_unchanged():
     r = research.ResearchResult(urls=["https://www.bls.gov/x"], available=True)
     assert "Research brief" not in research.format_sources_block(r)
+
+
+def test_engine_runs_in_production_but_not_under_stub(monkeypatch):
+    """Engine must still run when the caller passes no web_fetch (production),
+    and must be skipped when a stub is injected (test isolation).
+
+    Regression: the first version sampled the flag *after* the function had
+    replaced ``web_fetch`` with its own requests fetcher, so the engine was
+    skipped in production too (probe_0223 showed `harnyx:skipped_stub_fetch`).
+    """
+    monkeypatch.setenv("SEARCH_BACKENDS", "harnyx")
+    calls: list[str] = []
+
+    def fake_engine(name, query, attempts, claim=None):
+        calls.append(name)
+        return [research.SourceItem(url="https://www.bls.gov/x", title="BLS")]
+
+    monkeypatch.setattr(research, "_engine_sources", fake_engine)
+    items = research.web_search_sources("q", web_fetch=None)
+    assert calls == ["harnyx"] and items[0].url == "https://www.bls.gov/x"
+
+    calls.clear()
+    items = research.web_search_sources("q", web_fetch=lambda *a, **k: "")
+    assert calls == [] and items == []

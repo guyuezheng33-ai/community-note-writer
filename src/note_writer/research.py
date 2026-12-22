@@ -810,6 +810,9 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
     if not query:
         WEB_SEARCH_STATUS["last"] = "empty_query"
         return []
+    # 必须在下面把 web_fetch 补成真实 requests 抓取器**之前**取样：调用方注入
+    # stub 才代表"测试隔离"，本函数内部的默认抓取器不算。
+    isolated = web_fetch is not None
     if web_fetch is None:
         try:
             import requests
@@ -833,7 +836,7 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
             # 会把 HARNYX_API_KEY/SEARCH_BACKENDS 泄漏给后面的用例，让全量套件挂在
             # 一次真实任务轮询上（2026-12-23 实测：全量跑到 84% 停在
             # test_search_providers 之后的第一个用例）。
-            if web_fetch is not None:
+            if isolated:
                 attempts.append(f"{name}:skipped_stub_fetch")
                 continue
             if _BACKEND_FAILS.get(name, 0) >= _DOWN_AFTER:
