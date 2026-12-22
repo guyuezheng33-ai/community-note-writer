@@ -26,6 +26,22 @@ DEFAULT_API_BASE = "https://api.harnyx.ai"
 DEFAULT_ARTIFACT_ID = "fc6c9074-9706-4658-9a05-b0eaf98ee0d3"  # top bonus-eligible by deepsearchqa 0.70
 DEFAULT_LOG = os.path.join("data", "ops", "harnyx_tasks.jsonl")
 LAST_ERROR: str | None = None
+_COOLDOWN_UNTIL = 0.0  # set when the account is out of credits (see research())
+
+
+def _cooldown_sec() -> float:
+    try:
+        return max(0.0, float(os.getenv("HARNYX_COOLDOWN_SEC") or 1800))
+    except ValueError:
+        return 1800.0
+
+
+def in_cooldown() -> bool:
+    return time.time() < _COOLDOWN_UNTIL
+
+
+def cooldown_remaining() -> int:
+    return max(0, int(_COOLDOWN_UNTIL - time.time()))
 
 
 def api_base() -> str:
@@ -41,7 +57,7 @@ def artifact_id() -> str:
 
 
 def available() -> bool:
-    return bool(api_key())
+    return bool(api_key()) and not in_cooldown()
 
 
 def _timeout() -> float:
@@ -137,6 +153,12 @@ def research(query: str, artifact: str | None = None, deadline_sec: float | None
     if status != "completed":
         err = result.get("error") or {}
         LAST_ERROR = f"task {status}: {err.get('code', '?')} {err.get('message', '')}".strip()
+        if "insufficient_credits" in LAST_ERROR:
+            # 账户额度用尽时任务会 5 秒内秒失败；继续每帖试一次既浪费往返，也会把
+            # "Harnyx 为主引擎"这类审计证据写成连续失败记录。冷却期内直接跳过，
+            # 回退到免费后端；充值/领到 $100 后再清进程即恢复。
+            global _COOLDOWN_UNTIL
+            _COOLDOWN_UNTIL = time.time() + _cooldown_sec()
         _log_usage({"ts": _utc(), "task_id": task_id, "artifact_id": artifact,
                     "query_len": len(query), "status": status,
                     "error": LAST_ERROR[:220], "elapsed_sec": round(time.time() - started, 1)})

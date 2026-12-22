@@ -91,3 +91,29 @@ def test_engine_runs_in_production_but_not_under_stub(monkeypatch):
     calls.clear()
     items = research.web_search_sources("q", web_fetch=lambda *a, **k: "")
     assert calls == [] and items == []
+
+
+def test_insufficient_credits_opens_cooldown(monkeypatch):
+    """Live 2026-12-23: tasks intermittently failed with
+    `insufficient_credits ... The account has insufficient credits`. Hammering it
+    once per post wastes round-trips and pollutes the usage log that doubles as
+    the side-prize evidence, so a failure must open a cooldown.
+    """
+    from note_writer import harnyx as H
+
+    monkeypatch.setenv("HARNYX_API_KEY", "k")
+    monkeypatch.setenv("HARNYX_COOLDOWN_SEC", "1800")
+    H._COOLDOWN_UNTIL = 0.0
+
+    def fake_call(method, path, payload=None, headers=None):
+        if method == "POST":
+            return {"id": "t", "status": "failed",
+                    "error": {"code": "insufficient_credits", "message": "no credits"}}
+        return {}
+
+    monkeypatch.setattr(H, "_json_call", fake_call)
+    assert H.research("q") is None
+    assert H.in_cooldown() is True
+    assert H.available() is False
+    assert H.cooldown_remaining() > 0
+    H._COOLDOWN_UNTIL = 0.0
