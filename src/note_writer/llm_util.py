@@ -324,8 +324,24 @@ citations. HARD CONSTRAINTS:
    Use only facts traceable to those sources; attribute each factual sentence
    ("According to X, ...") and put the supporting URL directly after the sentence
    it supports.
-   Return "NOT ENOUGH EVIDENCE" only when no source supports a concrete correction,
-   and "NO NOTE NEEDED" only when the post is opinion/satire with no checkable claim.
+   Return "NOT ENOUGH EVIDENCE" only when no listed source addresses the post's
+   subject at all.
+   "NO NOTE NEEDED" only when the post is opinion/satire with no checkable claim.
+4b. FALLBACK WHEN SOURCES ADDRESS THE TOPIC BUT DO NOT SETTLE THE CLAIM
+   (2026-12-23: this was the single largest source of lost submissions — 7 of 8
+   candidates per round ended in NOT ENOUGH EVIDENCE even though listed sources
+   were real fact-check/primary pages about the same subject). If every listed
+   source is about the post's subject but none states the specific figure, you
+   may still write a SHORT note with this shape, and only this shape:
+   "<claim> is not supported by available reporting; according to <named source>
+   in <year>, <the concrete fact that source does state> <URL>"
+   Requirements: (a) at least one listed URL supports the sentence that follows
+   it and you cite it verbatim; (b) no number appears that is not verbatim in the
+   listed source text; (c) you name what the source DOES say, never a bare
+   "this is false/unproven"; (d) <=280 characters excluding URLs.
+   This is a legitimate Community Notes shape ("claim lacks support; here is what
+   the record shows"). Do NOT use it when the sources are about a different
+   subject — in that case return "NOT ENOUGH EVIDENCE".
 5. Keep every other writing rule (<=280 chars excluding URLs, neutral tone,
    direct correction, M-class only, no opinion/speculation) unchanged.
 === END SOURCES PROVIDED ===

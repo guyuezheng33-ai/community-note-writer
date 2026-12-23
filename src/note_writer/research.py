@@ -120,6 +120,28 @@ def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     return ranked[:max_queries]
 
 
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
+
+def _cjk_phrase(post_text: str, max_chars: int = 24) -> str:
+    """从非拉丁帖里取一句可用作检索的片段（2026-12-23 新增）。
+
+    日/中/韩文本没有词边界，build_queries 的拉丁字母正则抽不到任何词，整帖被判
+    "no query terms" 直接 0 来源。这里只做最小可用：剥链接与 @句柄，按句读切分，
+    取第一段长度 >=6 的片段截前 24 字。不做分词、不翻译，检索仍由真实通道执行。
+    """
+    text = strip_links_and_handles(post_text or "")
+    if not _CJK_RE.search(text):
+        return ""
+    segs = [s.strip(" \t#@\"'“”") for s in re.split(r"[。、．.！？!?\n…]+", text)]
+    segs = [s for s in segs if len(s) >= 6]
+    if not segs:
+        return ""
+    # 取"CJK 字符最多、长度最长"的那一段：日文里 12月22日 这种纯日期片段虽然
+    # 也满足长度，但作为 query 毫无检索价值，实体名通常在更长的句段里。
+    best = max(segs, key=lambda s: (len(_CJK_RE.findall(s)), len(s)))
+    return best[:max_chars]
+
 def parse_search_urls(payload: dict) -> list[str]:
     """从 X recent search 响应中抽真实 URL；只取 data[].text 里的原样链接。"""
     urls: list[str] = []
@@ -1051,8 +1073,16 @@ def research_urls(
     if os.getenv("OPENWEIGHT_RESEARCH", "true").strip().lower() in ("false", "0", "no"):
         return ResearchResult(reason="research disabled by OPENWEIGHT_RESEARCH", available=False)
     queries = build_queries(post_text)
+    cjk_query = ""
     if not queries:
-        return ResearchResult(reason="no query terms extracted from post", available=False)
+        # 2026-12-23：非拉丁文字帖（日/中/韩）在旧实现里被 `[A-Za-z]` 抽词直接判
+        # "no query terms extracted" → 0 来源 → 必然拒答。实测 2135500237007659358
+        # （日文生日场帖）就是这样整轮报废。ALLOWED_LANGS=* 下这类帖占比不低，
+        # 用帖内第一句的 CJK 片段当 query，至少让检索有输入。
+        cjk_query = _cjk_phrase(post_text)
+        if not cjk_query:
+            return ResearchResult(reason="no query terms extracted from post", available=False)
+        queries = [cjk_query]
 
     reasons: list[str] = []
     found_src: list[SourceItem] = []
@@ -1060,7 +1090,9 @@ def research_urls(
     LAST_ENGINE_BRIEF["backend"] = ""
 
     # 主路径：web search，多词 query（DDG 支持多词，能拿权威外部来源）。
-    web_query = build_web_query(post_text, words=queries)
+    # 非拉丁帖的 CJK 片段要原样当 query：build_web_query 的抽词正则只认拉丁字母，
+    # 传进去会被清空。
+    web_query = cjk_query or build_web_query(post_text, words=queries)
     web_sources = web_search_sources(web_query, web_fetch=web_fetch, claim=post_text)
     # 2026-12-23：主通道也开始做**逐源相关性**校验。实测证据：帖子讲"这条推文怎么被
     # 秒删"，主通道却注入了 politifact 2017 年 Trump/Luther Strange 的核查页和
