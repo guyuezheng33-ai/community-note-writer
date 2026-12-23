@@ -30,6 +30,7 @@ N_CANDIDATES=3, i.e. three drafts per post scored by evaluate_note.
 import argparse
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -467,6 +468,33 @@ def _expected_crh_bucket(p: PostWithContext) -> int:
     return round(_TRUSTED_TRAFFIC_SIZE_EV[k] * _age_mult(p) * 1000)
 
 
+def _claim_checkability(p: PostWithContext) -> int:
+    """主张可检验性：优先"可被外部来源证实/推翻"的帖，压掉纯观点空转。
+
+    2026-12-23 实测动因：放宽曝光门槛后候选有了，但 3 条起草里 2 条被判
+    NO NOTE NEEDED、1 条 NOT ENOUGH EVIDENCE —— 不是检索坏，是**选的帖没有
+    可核验的事实主张**（梗、吐槽、个人感想）。请求者给出的理由里出现
+    "false / misleading / no evidence / outdated" 这类词，意味着该帖确实被指
+    为事实性错误；主张本身带数字（百分比、量级、年份）也说明它有可对照的口径。
+    这只是一个排序偏好，不放宽任何 gate 判据。
+    """
+    cues = ("false", "misleading", "misleadingly", "no evidence", "not true",
+            "fake", "hoax", "wrong", "inaccurate", "outdated", "misquote",
+            "debunk", "conspiracy", "fabricat", "fake statistic", "cherry-pick")
+    score = 0
+    for s in (getattr(p, "note_request_suggestions", None) or [])[:5]:
+        # 线上是 dict，测试/边界里可能只有 id 之类的标量，统一转成可检索文本。
+        text = " ".join(str(v) for v in s.values()).lower() if isinstance(s, dict) else str(s).lower()
+        if any(c in text for c in cues):
+            score += 1
+            break
+    body = (getattr(getattr(p, "post", None), "text", "") or "")
+    if re.search(r"\d", body) and (re.search(r"%|\bpercent\b|\bbillion\b|\bmillion\b", body.lower())
+                                   or re.search(r"\b(19|20)\d{2}\b", body)):
+        score += 1
+    return score
+
+
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
     """主序：期望 CRH（按帖子拥挤度）> 绝对曝光 > 曝光增速 > 新鲜度 > selection_score。
 
@@ -483,8 +511,8 @@ def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
     """
     return sorted(
         posts,
-        key=lambda p: (_expected_crh_bucket(p), _reach_bucket(p), _velocity_bucket(p),
-                       _recency_ts(p), selection_score(p)),
+        key=lambda p: (_expected_crh_bucket(p), _claim_checkability(p), _reach_bucket(p),
+                       _velocity_bucket(p), _recency_ts(p), selection_score(p)),
         reverse=True,
     )
 
