@@ -64,6 +64,26 @@ class TestCacheCoverage(TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
 
+    def test_relative_dir_is_cwd_independent(self):
+        # 相对 SEARCH_CACHE_DIR 必须锚在仓库根：换个 CWD 也要读得到同一条缓存。
+        # Windows 不能跨盘 relpath（tempfile 默认在 C:，仓库在 D:），所以临时目录建在仓库内。
+        import shutil
+
+        tmp = tempfile.mkdtemp(dir=str(ROOT), prefix="_tmpcache_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rel = os.path.relpath(tmp, ROOT)
+        key = research._cache_key(_queries_for(TEXT)[0])
+        (Path(tmp) / f"{key}.json").write_text(json.dumps({"sources": [
+            {"url": "https://example.com/1", "title": "t", "snippet": "s"}]}), encoding="utf-8")
+        old = os.getcwd()
+        try:
+            os.chdir(tempfile.mkdtemp())
+            with mock.patch.dict(os.environ, {"SEARCH_CACHE_DIR": rel}):
+                hits, checked = search_health.cache_coverage([_post()])
+        finally:
+            os.chdir(old)
+        self.assertEqual((hits, checked), (1, 1))
+
     def _write_cache(self, query, n=3):
         key = research._cache_key(query)
         payload = {"query": query, "sources": [

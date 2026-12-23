@@ -218,12 +218,12 @@ def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
 
 def _cache_count() -> int:
     """人工检索缓存里已有多少条来源文件（空缓存不算可用通道）。"""
-    from pathlib import Path
+    try:
+        from note_writer import research
 
-    root = Path(__file__).resolve().parents[2]
-    d = Path(os.getenv("SEARCH_CACHE_DIR") or (root / "data" / "ops" / "search_cache"))
-    if not d.is_absolute():
-        d = root / d
+        d = research._cache_root()
+    except Exception:  # noqa: BLE001
+        return 0
     try:
         return sum(1 for p in d.glob("*.json") if p.is_file())
     except Exception:  # noqa: BLE001

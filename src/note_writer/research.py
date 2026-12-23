@@ -1032,6 +1032,22 @@ def _cache_dir() -> str:
     return os.getenv("SEARCH_CACHE_DIR", "data/ops/search_cache")
 
 
+def _cache_root() -> "Path":
+    """缓存目录的绝对路径：相对路径一律锚在仓库根，不受进程 CWD 影响。
+
+    2026-12-23 复核发现的不一致：`cache_sources` 用相对 CWD 的路径，而体检里的
+    `_cache_count` 锚在仓库根。计划任务/手动跑批的 CWD 只要不同，"缓存有内容"
+    与"缓存取得到"就会打架（一个说有、一个说没有），覆盖率闸会误放行或误拦。
+    """
+    from pathlib import Path
+
+    raw = _cache_dir()
+    p = Path(raw)
+    if p.is_absolute():
+        return p
+    return Path(__file__).resolve().parents[2] / p
+
+
 def _cache_key(query: str) -> str:
     """查询串归一化后取 sha1，保证"同一个 query 只抓一次"。"""
     import hashlib
@@ -1052,10 +1068,9 @@ def cache_sources(query: str) -> list[SourceItem]:
     写进 data/ops/search_cache/<sha1>.json，再把本后端放在链首。
     """
     import json
-    import os
     from pathlib import Path
 
-    path = Path(_cache_dir()) / f"{_cache_key(query)}.json"
+    path = _cache_root() / f"{_cache_key(query)}.json"
     if not path.exists():
         return []
     try:
