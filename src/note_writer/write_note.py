@@ -571,7 +571,12 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
         # 不伪造、不放宽闸门（离线 override 仍会强制 NOT ENOUGH EVIDENCE）。
         from note_writer.research import format_sources_block, research_urls
 
-        research_result = research_urls(post_with_context.post.text or "")
+        seed_urls = []
+        for s in (getattr(post_with_context, "suggested_source_links_with_counts", None) or [])[:5]:
+            u = (s.get("url") or s.get("link") or "") if isinstance(s, dict) else ""
+            if u:
+                seed_urls.append(u)
+        research_result = research_urls(post_with_context.post.text or "", seed_urls=seed_urls)
         src_authority = research_result.authority_score
         weak_only = research_result.weak_only
         block = format_sources_block(research_result)

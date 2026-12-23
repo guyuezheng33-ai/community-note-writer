@@ -307,6 +307,15 @@ def drop_junk_sources(sources: list[SourceItem]) -> list[SourceItem]:
     return [s for s in sources if not is_junk_source(s.url)]
 
 
+def url_is_social(url: str) -> bool:
+    """判断 URL 主机是否社媒/UGC（seed 链接预检复用）。"""
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except ValueError:
+        return True
+    return any(host == h or host.endswith("." + h) for h in _SOCIAL_HOSTS)
+
+
 def drop_social_sources(sources: list[SourceItem]) -> list[SourceItem]:
     """剔除 UGC/社媒主机，只留可当外部可信来源引用的站点。
 
@@ -1073,6 +1082,7 @@ def research_urls(
     web_fetch=None,
     url_probe=None,
     provider_fetch=None,
+    seed_urls: list[str] | None = None,
 ) -> ResearchResult:
     """执行外接检索并返回带真实标题/摘要的来源。任何失败都返回空、不伪造。
 
@@ -1263,7 +1273,36 @@ def research_urls(
     found_src = drop_junk_sources(found_src)
     if len(found_src) != before_social:
         reasons.append(f"sources_dropped {before_social - len(found_src)}")
+
+    # 2026-12-23：请求者自带链接（suggested_source_links）是精度最高的线索——那是
+    # "要求加 note 的人"自己贴出的依据。旧实现只把 URL 当 unverified 文本喂给模型，
+    # 既不抓正文也不做 200 预检，于是模型拿着一串裸链接仍然无据可引。
+    # 这里逐条 200 预检 + 抓页面摘要，作为可引用来源插到最前面；失败跳过、不伪造。
+    seed_items: list[SourceItem] = []
+    if seed_urls and os.getenv("SEED_URL_EXCERPT", "true").strip().lower() not in (
+        "false", "0", "no",
+    ):
+        existing = {s.url for s in found_src}
+        for u in list(seed_urls)[:5]:
+            if not u or u in existing or is_junk_source(u) or url_is_social(u):
+                continue
+            live = True
+            if url_probe is not None:
+                try:
+                    live = bool(url_probe(u))
+                except Exception:  # noqa: BLE001 - 探测异常按不可用处理
+                    live = False
+            elif web_fetch is None:
+                live = url_is_200(u)
+            if not live:
+                continue
+            ex = page_excerpt(u, queries[:6]) if web_fetch is None else ""
+            seed_items.append(SourceItem(url=u, snippet=ex))
+            reasons.append("seed_url ok")
     found_src = rank_sources(found_src)
+    if seed_items:
+        seed_set = {it.url for it in seed_items}
+        found_src = seed_items + [s for s in found_src if s.url not in seed_set]
     # 2026-12-23：排名靠前但**没有摘要**的来源，补一段页面原文（bing 通道只回标题，
     # 模型拿 4 个官方域名仍判 NOT ENOUGH EVIDENCE）。只补前 N 条、只补权威/核查站组，
     # 判据零放宽：URL 已在上面过 200 预检，原文只是让模型看得到证据句。
