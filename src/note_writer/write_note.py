@@ -559,6 +559,32 @@ Post text:
     return description
 
 
+def _evidence_precheck_min() -> int:
+    """起草前的证据预检门槛（0 = 关闭）。
+
+    2026-12-23 实测：连续三轮 8-10 条候选全部 `NOT ENOUGH EVIDENCE`，每条都付了
+    检索 + 起草的完整成本（单轮 20 分钟）。既然"没有强相关来源"时模型必然拒答，
+    就该在调 LLM 之前判掉，把省下的时间用来处理更多候选——这也是唯一能在
+    10 条/天额度内凑够 35 条/周的路径（多试、快试、只在有证据时才花钱）。
+    """
+    raw = os.getenv("EVIDENCE_PRECHECK_MIN", "2").strip()
+    if not raw:
+        return 2
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 2
+
+
+def _max_source_strength(research_result, claim_text: str) -> int:
+    from note_writer import research as _research
+
+    return max(
+        (_research.relevance_strength(s, claim_text) for s in (research_result.sources or [])),
+        default=0,
+    )
+
+
 def research_post_and_write_note(post_with_context: PostWithContext, candidate_index: int = 0):
     """candidate_index 只用于 openweight 的 best-of-N 多样化；其他 provider 忽略。"""
     desc = _get_post_with_context_description_for_prompt(post_with_context)
@@ -588,6 +614,18 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
         )
         src_authority = research_result.authority_score
         weak_only = research_result.weak_only
+        # 证据预检：最强来源的相关性强度不足时，模型必然拒答，直接省掉这次 LLM 调用。
+        floor = _evidence_precheck_min()
+        if floor > 0:
+            strength = _max_source_strength(research_result, f"{post_with_context.post.text or ''} {req_ctx}")
+            if strength < floor:
+                return NoteResult(
+                    post=post_with_context,
+                    refusal=f"{NOT_ENOUGH_EVIDENCE} (precheck strength={strength}<{floor})",
+                    context_description=desc,
+                    source_authority=src_authority,
+                    weak_sources_only=weak_only,
+                )
         block = format_sources_block(research_result)
         if block:
             desc += "\n" + block + "\n"
