@@ -250,6 +250,8 @@ _JUNK_HOSTS = (
     "so.com", "so.qq.com", "baidu.com", "sogou.com", "translate.google",
     "merriam-webster.com", "dictionary.com", "thesaurus.com", "collinsdictionary.com",
     "vocabulary.com", "wordreference.com", "ldoceonline.com", "oxfordlearnersdictionaries.com",
+    # 编程教程站：实测"find"这类词会把它们召回到事实核查 prompt 里，永不可能核验事实。
+    "runoob.com", "w3schools.com", "tutorialspoint.com", "geeksforgeeks.org", "javatpoint.com",
 )
 
 
@@ -1060,6 +1062,21 @@ def research_urls(
     # 主路径：web search，多词 query（DDG 支持多词，能拿权威外部来源）。
     web_query = build_web_query(post_text, words=queries)
     web_sources = web_search_sources(web_query, web_fetch=web_fetch, claim=post_text)
+    # 2026-12-23：主通道也开始做**逐源相关性**校验。实测证据：帖子讲"这条推文怎么被
+    # 秒删"，主通道却注入了 politifact 2017 年 Trump/Luther Strange 的核查页和
+    # factcheck.org 2021 年 Dominion 的文章——域名权威但内容与本帖无关，模型据此只能
+    # 判 NOT ENOUGH EVIDENCE，还把 6k token 的 prompt 占满。只剔除明显不相关，
+    # gate 判据零改动；开关 RELEVANCE_FILTER_MAIN 可回滚。
+    if web_sources and os.getenv("RELEVANCE_FILTER_MAIN", "true").strip().lower() not in (
+        "false", "0", "no",
+    ):
+        from note_writer.search_providers import is_relevant as _rel_main
+
+        kept_main = [s for s in web_sources if _rel_main(s, web_query)]
+        dropped_main = len(web_sources) - len(kept_main)
+        if dropped_main:
+            reasons.append(f"main_offtopic_dropped {dropped_main}")
+        web_sources = kept_main
     found_src.extend(web_sources)
     search_health = WEB_SEARCH_STATUS.get("last", "unknown")
     if web_sources:
