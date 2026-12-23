@@ -21,7 +21,7 @@ import html
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from urllib.parse import quote, unquote, urlparse
 
@@ -774,7 +774,11 @@ def _engine_sources(name: str, query: str, attempts: list[str],
                                      attempts="; ".join(attempts))
             return []
         if not harnyx_available():
-            attempts.append("harnyx:no_api_key")
+            # 2026-12-23：区分"没配 key"与"额度耗尽后的冷却期"，否则日志会把
+            # 正常的冷却误读成 key 丢失（当天就走了这条弯路）。
+            from . import harnyx as _harnyx_state
+            attempts.append("harnyx:cooldown" if _harnyx_state.in_cooldown()
+                            else "harnyx:no_api_key")
             WEB_SEARCH_STATUS.update(last=attempts[-1], backend=name,
                                      attempts="; ".join(attempts))
             return []
@@ -1174,11 +1178,17 @@ def research_urls(
         except ValueError:
             top_n = 4
         filled = 0
-        for s in [x for x in found_src if source_rank(x) <= 1 and not x.snippet][:top_n]:
-            ex = page_excerpt(s.url, queries[:6])
-            if ex:
-                s.snippet = ex
-                filled += 1
+        enriched: list[SourceItem] = []
+        for s in found_src:
+            if filled < top_n and source_rank(s) <= 1 and not s.snippet:
+                ex = page_excerpt(s.url, queries[:6])
+                if ex:
+                    # SourceItem 是 frozen dataclass，整表用 replace 重建，不改原对象。
+                    enriched.append(replace(s, snippet=ex))
+                    filled += 1
+                    continue
+            enriched.append(s)
+        found_src = enriched
         if filled:
             reasons.append(f"page_excerpt filled {filled}")
     fc_hits, auth_hits, weak_only = source_quality_counts(found_src)
