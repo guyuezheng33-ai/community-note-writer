@@ -241,8 +241,40 @@ _SOCIAL_HOSTS = (
 )
 
 
+# 2026-12-23：词典/翻译/搜索门户主机。实测把 "autistic"/"find"/"so" 这类单词
+# query 丢给 bing，回来的就是这些页面，模型在 6k token 的 prompt 里只能看到
+# 「autistic 是什么意思」，于是正确地拒答 NOT ENOUGH EVIDENCE。它们永远不可能
+# 核验任何事实主张，硬剔除；剔除后若无来源，weak_only 自然为 True，走既有拒答。
+_JUNK_HOSTS = (
+    "iciba.com", "koolearn.com", "dict.cn", "youdao.com", "bing.com",
+    "so.com", "so.qq.com", "baidu.com", "sogou.com", "translate.google",
+    "merriam-webster.com", "dictionary.com", "thesaurus.com", "collinsdictionary.com",
+    "vocabulary.com", "wordreference.com", "ldoceonline.com", "oxfordlearnersdictionaries.com",
+)
+
+
+def is_junk_source(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return True
+    host = (parsed.netloc or "").lower()
+    if not host:
+        return True
+    # bing.com/dict 这类"搜索引擎内的词典/搜索页"也要挡掉，保留其新闻结果。
+    if host.endswith("bing.com") and ("/dict/" in parsed.path or "/search" in parsed.path):
+        return True
+    if host.endswith("so.com") and parsed.path in ("", "/"):
+        return True
+    return any(host == h or host.endswith("." + h) for h in _JUNK_HOSTS)
+
+
+def drop_junk_sources(sources: list[SourceItem]) -> list[SourceItem]:
+    return [s for s in sources if not is_junk_source(s.url)]
+
+
 def drop_social_sources(sources: list[SourceItem]) -> list[SourceItem]:
-    """剔除 UGC/社媒主机，只留可当"外部可信来源"引用的站点。
+    """剔除 UGC/社媒主机，只留可当外部可信来源引用的站点。
 
     与 source_rank 的区别：source_rank 只排序，本函数**直接移除**。
     判据零放宽（gate 仍逐条 HTTP 200），只是不再把社媒当来源喂给模型。
@@ -1164,8 +1196,9 @@ def research_urls(
     # 顺序很重要——若先排序，社媒会占住"其他"组的位置继续注入 prompt。
     before_social = len(found_src)
     found_src = drop_social_sources(found_src)
+    found_src = drop_junk_sources(found_src)
     if len(found_src) != before_social:
-        reasons.append(f"social_sources_dropped {before_social - len(found_src)}")
+        reasons.append(f"sources_dropped {before_social - len(found_src)}")
     found_src = rank_sources(found_src)
     # 2026-12-23：排名靠前但**没有摘要**的来源，补一段页面原文（bing 通道只回标题，
     # 模型拿 4 个官方域名仍判 NOT ENOUGH EVIDENCE）。只补前 N 条、只补权威/核查站组，
