@@ -142,6 +142,16 @@ def _cjk_phrase(post_text: str, max_chars: int = 24) -> str:
     best = max(segs, key=lambda s: (len(_CJK_RE.findall(s)), len(s)))
     return best[:max_chars]
 
+def _cjk_dominant(post_text: str, ratio: float = 0.5) -> bool:
+    """CJK 字符数占非空白字符比例是否过半（决定是否弃用拉丁词 query）。"""
+    text = re.sub(r"https?://\S+", " ", post_text or "")
+    cjk = len(_CJK_RE.findall(text))
+    visible = len(re.sub(r"\s+", "", text))
+    if visible < 6:
+        return False
+    return cjk / visible >= ratio
+
+
 def parse_search_urls(payload: dict) -> list[str]:
     """从 X recent search 响应中抽真实 URL；只取 data[].text 里的原样链接。"""
     urls: list[str] = []
@@ -1074,14 +1084,19 @@ def research_urls(
         return ResearchResult(reason="research disabled by OPENWEIGHT_RESEARCH", available=False)
     queries = build_queries(post_text)
     cjk_query = ""
-    if not queries:
-        # 2026-12-23：非拉丁文字帖（日/中/韩）在旧实现里被 `[A-Za-z]` 抽词直接判
-        # "no query terms extracted" → 0 来源 → 必然拒答。实测 2135500237007659358
-        # （日文生日场帖）就是这样整轮报废。ALLOWED_LANGS=* 下这类帖占比不低，
-        # 用帖内第一句的 CJK 片段当 query，至少让检索有输入。
-        cjk_query = _cjk_phrase(post_text)
-        if not cjk_query:
-            return ResearchResult(reason="no query terms extracted from post", available=False)
+    # 2026-12-23：非拉丁文字帖（日/中/韩）在旧实现里被 `[A-Za-z]` 抽词直接判
+    # "no query terms extracted" → 0 来源 → 必然拒答。实测 2135500237007659358
+    # （日文生日场帖）就是这样整轮报废。ALLOWED_LANGS=* 下这类帖占比不低，
+    # 用帖内第一句的 CJK 片段当 query，至少让检索有输入。
+    # 另一条实测：日文帖里夹几个拉丁词时 build_queries 会抽到那些词，query 就变成
+    # 无关英文词 → 10 条来源全被判 offtopic 丢光。所以只要 CJK 占比过半，一律用
+    # CJK 片段，且跳过拉丁词相关性过滤（跨文字的词重合判定无意义）。
+    cjk_query = _cjk_phrase(post_text)
+    if cjk_query and not _cjk_dominant(post_text):
+        cjk_query = ""
+    if not queries and not cjk_query:
+        return ResearchResult(reason="no query terms extracted from post", available=False)
+    if cjk_query:
         queries = [cjk_query]
 
     reasons: list[str] = []
@@ -1099,7 +1114,7 @@ def research_urls(
     # factcheck.org 2021 年 Dominion 的文章——域名权威但内容与本帖无关，模型据此只能
     # 判 NOT ENOUGH EVIDENCE，还把 6k token 的 prompt 占满。只剔除明显不相关，
     # gate 判据零改动；开关 RELEVANCE_FILTER_MAIN 可回滚。
-    if web_sources and os.getenv("RELEVANCE_FILTER_MAIN", "true").strip().lower() not in (
+    if web_sources and not cjk_query and os.getenv("RELEVANCE_FILTER_MAIN", "true").strip().lower() not in (
         "false", "0", "no",
     ):
         from note_writer.search_providers import is_relevant as _rel_main
