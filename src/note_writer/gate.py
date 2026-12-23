@@ -486,6 +486,14 @@ def gate(note_text: str, post_id: str, min_claim_score: float | None = None,
     if n < 1 or n > 280:
         return GateResult(False, f"char count {n} outside 1..280", char_count=n)
 
+    # 2026-12-23 硬闸零：必须含至少一条完整 URL。
+    # 服务端 400 原文：`$.info.text: does not match the regex pattern
+    # ^(?=[\s\S]*https?://\S+)[\s\S]+$`。旧 gate 只数长度、不查 URL 是否存在，
+    # 一条没链接的 note 可以本地全绿、提交才 400——而 400 之前已经付过一次起草。
+    if not URL_RE.search(note_text or ""):
+        return GateResult(False, "no URL in note (API requires at least one link)",
+                          char_count=n)
+
     # 2026-12-20 硬闸一：不得以归因框架开头（According to X / Según X）。
     opener_ok, opener_reason = check_hedge_opener(note_text)
     if not opener_ok:

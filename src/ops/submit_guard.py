@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from ops import quota
 
 KINDS = ("quota", "rate_limited", "auth", "duplicate", "client", "server", "unknown",
-         "post_saturated", "media_ineligible")
+         "post_saturated", "media_ineligible", "post_ineligible")
 
 _STATUS_PATTERNS = (
     re.compile(r'"status"\s*:\s*"?(\d{3})\b'),
@@ -72,6 +72,16 @@ _POST_SATURATED_WORDS = re.compile(
 # is_media_note 的那一条，必须只跳过本帖、不计连续被拒、不停机、不降额度。
 _MEDIA_INELIGIBLE_WORDS = re.compile(
     r"not\s+eligible\s+to\s+write\s+media\s+notes?|media\s+notes?\s+(?:are\s+)?not\s+(?:allowed|permitted)",
+    re.IGNORECASE)
+# 帖本身已不可写（2026-12-23 实测原文，注意是 **400** 而不是 403）：
+#   {"detail":"One or more parameters to your request was invalid.",
+#    "message":"Failed to create a note. The post is ineligible to write a note via API call.",
+#    "title":"Invalid Request","status":400}
+# 旧分类会落进 client(400) → 计入连续被拒 → 三条这样的帖（在 feed 里很常见：
+# 拉回来合格、起草期间过期/写满）就把整轮停掉；而它其实只影响这一条。
+_POST_INELIGIBLE_WORDS = re.compile(
+    r"post\s+is\s+ineligible\s+to\s+write\s+a\s+note|"
+    r"post\s+(?:has\s+been\s+)?(?:closed|locked)\s+for\s+notes?",
     re.IGNORECASE)
 
 
@@ -149,6 +159,8 @@ def classify(detail: str) -> Rejection:
         kind = "post_saturated"
     elif _MEDIA_INELIGIBLE_WORDS.search(text):
         kind = "media_ineligible"
+    elif _POST_INELIGIBLE_WORDS.search(text):
+        kind = "post_ineligible"
     elif status == 409 or _DUP_WORDS.search(text):
         kind = "duplicate"
     elif status == 429:
@@ -212,7 +224,8 @@ def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
     halt；只停本轮，让窗口恢复后的下一轮继续。
     """
     day = quota.utc_day(now)
-    per_post = rej.kind in ("duplicate", "post_saturated", "media_ineligible")
+    per_post = rej.kind in ("duplicate", "post_saturated", "media_ineligible",
+                            "post_ineligible")
     counts = not per_post
     # 2026-12-23：`unknown`（xurl 超时 / 空 stdout / 非 JSON）是**结果未知**的写入——
     # 服务端可能已经落了这条 note。旧逻辑既不记 seen 也不停，下一轮会拿同一帖重新起草

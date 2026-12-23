@@ -41,6 +41,36 @@ class TestDuplicateClassification(unittest.TestCase):
         self.assertEqual(rej.kind, "auth")
 
 
+class TestPostIneligible(unittest.TestCase):
+    """真实 400：拉回来合格的帖在起草期间变得不可写。必须只影响这一条。"""
+
+    BODY = ('{"detail":"One or more parameters to your request was invalid.",'
+            '"message":"Failed to create a note. The post is ineligible to write a note '
+            'via API call.","title":"Invalid Request","status":400}')
+
+    def test_kind_is_post_ineligible(self):
+        rej = submit_guard.classify(self.BODY)
+        self.assertEqual(rej.kind, "post_ineligible")
+
+    def test_does_not_halt_or_tighten(self):
+        state = quota.QuotaState()
+        decisions = [submit_guard.apply(state, f"21234502659279219{i}",
+                                        submit_guard.classify(self.BODY)) for i in range(4)]
+        self.assertFalse(any(d.halted for d in decisions))
+        self.assertTrue(all(d.mark_seen for d in decisions))
+
+
+class TestGateRequiresUrl(unittest.TestCase):
+    """服务端正则 `^(?=[\\s\\S]*https?://\\S+)[\\s\\S]+$`：note 必须含 URL。"""
+
+    def test_note_without_url_rejected_before_submit(self):
+        from note_writer.gate import gate
+        res = gate("Chile is not the only country with potable water.", "2135466684194476408",
+                   context_text="Chile water potable", tags=None)
+        self.assertFalse(res.passed)
+        self.assertIn("no URL", res.reason)
+
+
 class TestAmbiguousWriteMarksSeen(unittest.TestCase):
     """xurl 超时/空 stdout → 结果未知，服务端可能已写入；必须记 seen，别再花一次钱。"""
 
