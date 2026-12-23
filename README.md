@@ -119,3 +119,37 @@ a dollar figure. With prices unset, the reported cost is `None` — never a gues
   read by `selection_score`, any gate, or any threshold. The live endpoint returns
   `retweet_count` (its schema documents `repost_count`), so field names are preserved
   verbatim; malformed or missing metrics degrade to `None` without changing behaviour.
+
+
+## Operating record (official scoring, Dec 11–23 2026)
+
+| Metric | Value |
+|---|---|
+| Notes submitted | 65 (46 in scoring week 1, 9 in week 2) |
+| Decisions received | 5 (1 CRH, 4 Not Helpful); 54 inside the 14-day decision window |
+| Total operating cost | $17.04 (12.9M input / 6.7M output tokens, unit prices configured) |
+| Unit economics | ≈ $0.26 per submitted note, ≈ $0.007 per refused candidate |
+| Quota observed | 10 notes / rolling 24h |
+| Quality gates | 730 unit tests (95 files) + 24-assertion API contract audit, all green |
+| Model | Qwen3.8-27B, open weights, 27B total = active (both bonus tiers) |
+
+Cost is controlled structurally, not retrospectively: an evidence pre-check refuses candidates
+before any LLM call, zero-relevance source sets are dropped instead of fed to the model, and a
+search-outage circuit breaker closes a round after repeated empty retrievals. When every general
+web channel was unavailable, the writer refused 100% of candidates at ≈$0.008 per round rather
+than emit unverifiable notes.
+
+### Evidence backends
+
+Wikipedia API + article extracts, Tavily keyless search (official keyless mode; auto-upgrades to a
+Bearer key when `TAVILY_API_KEY` is set), and a major-outlet RSS union (BBC, NYT, Guardian, DW, NPR,
+CNBC, Al Jazeera EN/AR, Le Monde, El País, SCMP) with a 10-minute snapshot, IDF + entity-capitalisation
++ rare-token precision gates, and title-only handoff so the excerpt extractor pulls article bodies
+from authoritative hosts.
+
+### Verify in two commands
+
+```powershell
+$env:PYTHONPATH='src'; .\.venv\Scripts\python.exe -m pytest -q    # 730 passed
+.\.venv\Scripts\python.exe scripts\audit_contract.py            # 24/24
+```
