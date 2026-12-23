@@ -112,14 +112,31 @@ class GateResult:
     below_target: bool | None = None
 
 
+def _char_weight(ch: str) -> int:
+    """X/Community Notes 的字符计权：官方文档规定
+    「[0,4351]、[8192,8205]、[8208,8231]、[8242,8247] 区间的字符记 1，
+    其余字符记 2」——即 CJK、假名、谚文、emoji 各记 2 个字符。
+
+    旧实现只数码点（`len`），一条 200 个汉字的 note 本地算 200、服务端算 400，
+    直接 400 被拒并白付一次起草。ALLOWED_LANGS=* 允许中日韩帖，这不是边角场景。
+    """
+    cp = ord(ch)
+    if cp <= 4351 or 8192 <= cp <= 8205 or 8208 <= cp <= 8231 or 8242 <= cp <= 8247:
+        return 1
+    return 2
+
+
 def count_chars(text: str) -> int:
-    """URL 按 1 个字符计（与 API 规则一致）。
+    """按服务端口径数 note 长度：URL 记 1 字符 + 其余字符按 _char_weight 加权。
 
     2026-12-23 21:0x 实测 API 原文：`Note should contain at least 1 and at most 280
     characters (urls count as a single character)`。旧实现把 URL 整段删掉算 0 字符，
-    在 280 边界上会多放 1 个 URL 长度的余量，导致"本地 gate 通过、服务端 400"。
+    在 280 边界上会多放 1 个 URL 长度的余量；且未按权重计 CJK，遇到中文 note 会
+    差一倍。两处都在这里收口。
     """
-    return len(URL_RE.sub("", text).strip()) + len(URL_RE.findall(text or ""))
+    stripped = URL_RE.sub("", text or "").strip()
+    weights = sum(_char_weight(ch) for ch in stripped)
+    return weights + len(URL_RE.findall(text or ""))
 
 
 def screen_tone(text: str) -> ToneScreen:

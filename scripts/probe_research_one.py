@@ -31,4 +31,5 @@ print("sources:", len(res.sources))
 for s in res.sources[:6]:
     print("  -", s.title[:60])
     print("    ", (s.snippet or "")[:150].replace("\n", " "))
-print("relevance status:", json.dumps(research.relevance_strength(res.sources, text), ensure_ascii=False)[:300])
+print("relevance status:", "max_strength=", max([research.relevance_strength(s, text) for s in res.sources] or [0]),
+      " per_source=", [research.relevance_strength(s, text) for s in res.sources])

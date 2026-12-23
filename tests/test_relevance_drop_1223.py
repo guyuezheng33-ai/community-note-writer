@@ -22,12 +22,12 @@ class TestPruneIrrelevant(unittest.TestCase):
         self.assertIn("Makran", kept[0].title)
         self.assertTrue(reason.startswith("relevance_drop"))
 
-    def test_all_zero_falls_back_to_three(self):
+    def test_all_zero_returns_empty(self):
         src = [SourceItem(url=f"https://n{i}.example/z", title=f"unrelated {i}", snippet="")
                for i in range(6)]
         kept, reason = research.prune_irrelevant(src, CLAIM)
-        self.assertEqual(len(kept), 3)
-        self.assertTrue(reason.startswith("relevance_fallback"))
+        self.assertEqual(kept, [])
+        self.assertTrue(reason.startswith("relevance_zero_all"))
 
     def test_empty_input(self):
         self.assertEqual(research.prune_irrelevant([], CLAIM), ([], ""))

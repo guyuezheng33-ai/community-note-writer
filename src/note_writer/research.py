@@ -20,6 +20,7 @@ import base64
 import html
 import os
 import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -126,6 +127,24 @@ def _script_phrase(text: str) -> list[str]:
     return [" ".join(best.split())[:40]]
 
 
+def _fold_latin(text: str) -> str:
+    """把带变音符号的拉丁字母折成 ASCII 基字母（ú→u、á→a、ñ→n、ç→c）。
+
+    2026-12-23 真实 feed 证据：西语帖 `No es que Chile sea el único país de
+    Latinoamérica con agua potable` 经旧 `[A-Za-z]…` 抽词后变成
+    `el nico … Latinoam rica`——`único` 被砍成 `nico`、`Latinoamérica` 被劈成
+    `Latinoam` + `rica`，检索词已经不是帖里的词，命中率必然为 0。
+    只折拉丁变音（NFKD + 去组合符），不碰其它脚本：阿拉伯/波斯/天城文的附加符
+    如果一并剥掉会改变词形，那些语言仍走 _script_phrase 整句检索。
+    """
+    if not text:
+        return ""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text)
+        if not unicodedata.combining(ch)
+    )
+
+
 def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     """从帖文抽关键词作为检索 query（确定性，无模型参与）。
 
@@ -137,7 +156,7 @@ def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     text = strip_links_and_handles(post_text or "")
     words = [
         w.lower()
-        for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", text)
+        for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", _fold_latin(text))
         if w.lower() not in _STOPWORDS and w.lower() not in _URL_WORDS
     ]
     if not words:
@@ -474,14 +493,34 @@ def _is_numeric_token(token: str) -> bool:
     return bool(re.match(r"\d", token))
 
 
+def _claim_has_signal(claim: str, min_words: int = 3) -> bool:
+    """claim 是否有足够内容词可以判相关性。
+
+    帖面文案常常只有 `lmfao look at this` / `😭😭` / 一个链接；对这种文本做
+    "零重叠即删"会把检索到的正确来源全剪掉。内容词不足时干脆不剪，把判断留给
+    EVIDENCE_PRECHECK_MIN（它在拿到来源后按 claim 再判一次）。
+    """
+    words = {
+        w for w in re.findall(r"[a-z][a-z'-]{3,}", _fold_latin(claim or "").lower())
+        if w not in _STOPWORDS
+    }
+    return len(words) >= min_words
+
+
 def prune_irrelevant(sources: list["SourceItem"], claim: str,
-                     fallback: int = 3) -> tuple[list["SourceItem"], str]:
+                     fallback: int = 0) -> tuple[list["SourceItem"], str]:
     """剪掉与主张零重叠的来源，返回 (新表, 说明)。
 
     为什么整表剪：2026-12-23 18:09 那轮 3 条候选全部 `precheck strength=0<1` 被拒，
     但每次仍然把整表（含 factcheck.org 搜出来的无关文章）塞进 prompt，并触发
     page_excerpt 去抓这些无关页面。零重叠来源对判定没有贡献，只会花钱和带偏模型。
-    全表都是 0 时只留最强 fallback 条，交给 EVIDENCE_PRECHECK_MIN 判死，不在这里假装有证据。
+
+    全表 strength 都 0 时**返回空表**（2026-12-23 21:5x 实测：西语"智利供水"帖的
+    factcheck 兜底返回的是 `fact check fake tmz picture shows jd vance…`、
+    `…ukrainian mercenaries…` 这类与帖无关的 Lead Stories 文章，max_strength=0）。
+    旧行为"留最强 3 条"等于把垃圾喂给模型：一旦某条垃圾恰好撞上一个共同词就能
+    凑出 strength 1-2，模型会拿无关 fact-check 当依据——这正是 CRH 杀手。
+    空表交给 EVIDENCE_PRECHECK_MIN 判死，成本是 0，且不产生错依据。
     """
     if not sources:
         return [], ""
@@ -490,8 +529,10 @@ def prune_irrelevant(sources: list["SourceItem"], claim: str,
     if keep:
         dropped = len(sources) - len(keep)
         return keep, (f"relevance_drop {dropped}" if dropped else "")
-    top = [s for _, s in sorted(scored, key=lambda t: -t[0])[:max(1, fallback)]]
-    return top, f"relevance_fallback {len(top)}/{len(sources)}"
+    if fallback > 0:
+        top = [s for _, s in sorted(scored, key=lambda t: -t[0])[:fallback]]
+        return top, f"relevance_fallback {len(top)}/{len(sources)}"
+    return [], f"relevance_zero_all {len(sources)}"
 
 
 def relevance_strength(source: "SourceItem", claim: str) -> int:
@@ -1695,13 +1736,24 @@ def research_urls(
         found_src = seed_items + [s for s in found_src if s.url not in seed_set]
     # 2026-12-23 21:1x：零相关来源会撑大 prompt、把模型引向错证据，还会让下面的
     # page_excerpt 去抓一堆无关页面（每条都是一次真实 HTTP）。18:09 那轮 3 条候选
-    # 全是 strength=0 却被整表送进起草，白付了三次 LLM。这里按"稀有词重叠"整表剪
-    # 一遍：保留 strength>0 的来源；若全为 0，则只留最强 3 条（不把候选钉死成 0 来源，
-    # 判据交给 write_note 的 EVIDENCE_PRECHECK_MIN）。
+    # 全是 strength=0 却被整表送进起草，白付了三次 LLM。
+    # 但**请求者自带的 seed 链接（seed_items）永远豁免**：那是人工挑的依据，措辞与帖文
+    # 不重合是常态（实测 51 条存活帖里 18-20 条带 seed 链接，是当前唯一不依赖搜索引擎的
+    # 证据入口），按词面重合剪掉它们等于把唯一可用通道关掉。
     if os.getenv("RESEARCH_RELEVANCE_DROP", "true").strip().lower() not in ("false", "0", "no"):
-        found_src, prune_reason = prune_irrelevant(found_src, post_text)
-        if prune_reason:
-            reasons.append(prune_reason)
+        seed_set = {it.url for it in seed_items}
+        searchable = [s for s in found_src if s.url not in seed_set]
+        # 判据文本必须是**主张**而不是帖面文案：大量帖只有 "lmfao look at this"，
+        # 真正的 claim 在 note_request 里。只用帖文剪枝会把唯一正确的来源剪掉
+        # （2026-12-23 实测 test_request_context 用例：警察索贿帖的正文为空）。
+        claim_text = f"{post_text} {(request_context or '').strip()}".strip()
+        if not _claim_has_signal(claim_text):
+            reasons.append("relevance_skip_thin_claim")
+        else:
+            pruned, prune_reason = prune_irrelevant(searchable, claim_text)
+            if prune_reason:
+                reasons.append(prune_reason)
+                found_src = ([s for s in found_src if s.url in seed_set] + pruned) if seed_set else pruned
 
     # 2026-12-23：排名靠前但**没有摘要**的来源，补一段页面原文（bing 通道只回标题，
     # 模型拿 4 个官方域名仍判 NOT ENOUGH EVIDENCE）。只补前 N 条、只补权威/核查站组，

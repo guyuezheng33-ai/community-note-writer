@@ -53,7 +53,9 @@ _QUOTA_WORDS = re.compile(
     r"too many notes|cap\s+reached|per[- ]day",
     re.IGNORECASE)
 _RATE_WORDS = re.compile(r"too many requests|rate[ _-]?limit", re.IGNORECASE)
-_DUP_WORDS = re.compile(r"already\s+(?:has|have|written|exists|submitted)|duplicate", re.IGNORECASE)
+_DUP_WORDS = re.compile(
+    r"already\s+(?:has|have|written|exists|submitted|created|added|posted)|duplicate|"
+    r"note\s+already\s+exists", re.IGNORECASE)
 # 帖级饱和（2026-12-11 实测原文）：
 #   {"detail":"Failed to create a note. The number of AI API notes on this post
 #    has reached limit.","status":403,"title":"Forbidden"}
@@ -212,6 +214,11 @@ def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
     day = quota.utc_day(now)
     per_post = rej.kind in ("duplicate", "post_saturated", "media_ineligible")
     counts = not per_post
+    # 2026-12-23：`unknown`（xurl 超时 / 空 stdout / 非 JSON）是**结果未知**的写入——
+    # 服务端可能已经落了这条 note。旧逻辑既不记 seen 也不停，下一轮会拿同一帖重新起草
+    # 再提交一次：既白付一次 LLM，又去撞 "already created a note for this post"。
+    # 处理：计入连续被拒（基础设施坏了要能停下来），但把帖记进 seen（不再重花一次钱）。
+    mark_seen_this = per_post or rej.kind == "unknown"
     streak = quota.record_rejection(state, post_id, rej.status, rej.kind, rej.detail, now,
                                     counts_toward_streak=counts)
     submitted_today = quota.daily_count(state, day)
@@ -237,6 +244,6 @@ def apply(state: quota.QuotaState, post_id: str, rej: Rejection, now=None,
         halted = True
         reason = halt_message(rej.kind, rej.status, streak)
         quota.halt_day(state, day, reason, rej.kind, rej.status, now)
-    if per_post:
+    if mark_seen_this:
         quota.merge_seen(state, [post_id])
-    return GuardDecision(streak, halted, reason, cooldown, new_cap, per_post)
+    return GuardDecision(streak, halted, reason, cooldown, new_cap, mark_seen_this)
