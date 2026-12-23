@@ -29,7 +29,7 @@ class TestClaimFloor(TestCase):
         factual = _p("2", suggestion="Poster claims the video is from 2023 but it is recycled")
         pool = [opinion, factual] + [_p(str(i), suggestion="This claim is false") for i in range(3, 50)]
         with mock.patch.dict(os.environ, {"CLAIM_SUBSTANCE_FLOOR": "1", "CLAIM_POOL_MIN": "3"}):
-            kept, dropped = _apply_claim_floor(pool)
+            kept, dropped, kept_n = _apply_claim_floor(pool)
         ids = [p.post.post_id for p in kept]
         self.assertNotIn("1", ids)
         self.assertIn("2", ids)
@@ -38,14 +38,14 @@ class TestClaimFloor(TestCase):
     def test_supply_guard_relaxes_when_pool_would_be_starved(self):
         pool = [_p("1", suggestion="not my vibe"), _p("2", suggestion="they are all liars")]
         with mock.patch.dict(os.environ, {"CLAIM_SUBSTANCE_FLOOR": "1", "CLAIM_POOL_MIN": "40"}):
-            kept, dropped = _apply_claim_floor(pool)
+            kept, dropped, kept_n = _apply_claim_floor(pool)
         self.assertEqual(len(kept), 2)
         self.assertEqual(dropped, 0)
 
     def test_floor_zero_disables_filter(self):
         pool = [_p("1", suggestion="not my vibe")]
         with mock.patch.dict(os.environ, {"CLAIM_SUBSTANCE_FLOOR": "0"}):
-            kept, dropped = _apply_claim_floor(pool)
+            kept, dropped, kept_n = _apply_claim_floor(pool)
         self.assertEqual([p.post.post_id for p in kept], ["1"])
         self.assertEqual(dropped, 0)
 

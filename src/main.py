@@ -573,7 +573,7 @@ def _claim_pool_min() -> int:
         return 40
 
 
-def _apply_claim_floor(posts: list[PostWithContext]) -> tuple[list[PostWithContext], int]:
+def _apply_claim_floor(posts: list[PostWithContext]) -> tuple[list[PostWithContext], int, int]:
     """把「请求文案里没有任何事实性指控、正文也没有可对照数字」的帖剔掉。
 
     2026-12-23 实测动因：12:05 那轮 33 次尝试 = 31×NOT ENOUGH EVIDENCE +
@@ -587,11 +587,11 @@ def _apply_claim_floor(posts: list[PostWithContext]) -> tuple[list[PostWithConte
     """
     floor = _claim_floor_min()
     if floor <= 0 or not posts:
-        return posts, 0
+        return posts, 0, len(posts)
     kept = [p for p in posts if _claim_substance(p)]
     if len(kept) < _claim_pool_min():
-        return posts, 0
-    return kept, len(posts) - len(kept)
+        return posts, 0, len(kept)
+    return kept, len(posts) - len(kept), len(kept)
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
@@ -1444,10 +1444,17 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
               + f" -> {len(posts)} left")
         _log(ctx, "run", "-", decision="post_filters", **fstats, left=len(posts))
     # 2026-12-23：纯观点帖硬门槛（断供时自动放宽，见 _apply_claim_floor）。
-    posts, dropped_claim = _apply_claim_floor(posts)
-    if dropped_claim:
-        print(f"Claim-substance filter: dropped {dropped_claim} opinion-only -> {len(posts)} left")
-        _log(ctx, "run", "-", decision="claim_floor", dropped=dropped_claim, left=len(posts))
+    posts, dropped_claim, kept_claim = _apply_claim_floor(posts)
+    if _claim_floor_min() > 0:
+        if dropped_claim:
+            print(f"Claim-substance filter: dropped {dropped_claim} opinion-only -> {len(posts)} left")
+            _log(ctx, "run", "-", decision="claim_floor", dropped=dropped_claim, left=len(posts))
+        else:
+            # 放宽时必须留痕：否则"过滤器没生效"和"没有纯观点帖"两种情况无法区分。
+            print(f"Claim-substance filter: relaxed (substantive {kept_claim} < pool_min {_claim_pool_min()})"
+                  f", keeping all {len(posts)}")
+            _log(ctx, "run", "-", decision="claim_floor_relaxed",
+                 substantive=kept_claim, pool_min=_claim_pool_min(), left=len(posts))
     if not posts and pre_request:
         # 兜底：这一轮确实一条「至少 2 人请求」的帖都没有。按 2 -> 1 -> 0 逐级放宽，
         # 只要还有人请求就优先用请求帖（配额只被通过 gate 的提交消耗，处理
