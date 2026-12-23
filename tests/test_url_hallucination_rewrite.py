@@ -44,7 +44,11 @@ def _llm_response(note_text):
 class TestUrlHallucinationRewrite(TestCase):
     def _run(self, first_text, rewritten_text):
         with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight",
-                                          "URL_HALLUCINATION_REWRITE": "true"}), \
+                                          "URL_HALLUCINATION_REWRITE": "true",
+                                          # 本文件测的是伪造 URL 的改写链路，
+                                          # 证据预检（2026-12-23 新增）在这里只会
+                                          # 提前拒答，与本测试目标无关，显式关闭。
+                                          "EVIDENCE_PRECHECK_MIN": "0"}), \
              mock.patch("note_writer.research.research_urls", return_value=_research_result()), \
              mock.patch.object(wn, "_get_prompt_for_note_writing", return_value="p"), \
              mock.patch.object(wn, "_signal_context", return_value=("", "")), \
@@ -83,7 +87,8 @@ class TestUrlHallucinationRewrite(TestCase):
         """关掉"重写"不等于放开提交：不重写，但不可引用的 note 仍被拒。"""
         first = "Not the US itself. " + BAD_URL
         with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight",
-                                          "URL_HALLUCINATION_REWRITE": "false"}), \
+                                          "URL_HALLUCINATION_REWRITE": "false",
+                                          "EVIDENCE_PRECHECK_MIN": "0"}), \
              mock.patch("note_writer.research.research_urls", return_value=_research_result()), \
              mock.patch.object(wn, "_get_prompt_for_note_writing", return_value="p"), \
              mock.patch.object(wn, "_signal_context", return_value=("", "")), \
@@ -101,7 +106,8 @@ class TestUrlHallucinationRewrite(TestCase):
         first = "Not the US itself. " + BAD_URL
         with mock.patch.dict(os.environ, {"LLM_PROVIDER": "openweight",
                                           "URL_HALLUCINATION_REWRITE": "false",
-                                          "CITABLE_SOURCES_GATE": "false"}), \
+                                          "CITABLE_SOURCES_GATE": "false",
+                                          "EVIDENCE_PRECHECK_MIN": "0"}), \
              mock.patch("note_writer.research.research_urls", return_value=_research_result()), \
              mock.patch.object(wn, "_get_prompt_for_note_writing", return_value="p"), \
              mock.patch.object(wn, "_signal_context", return_value=("", "")), \
