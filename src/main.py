@@ -51,6 +51,7 @@ from note_writer import domain_prior as dprior
 from note_writer import provider as llm_provider
 from note_writer.gate import gate, HARD_ERROR_TAGS as _HARD_ERROR_TAGS
 from note_writer.write_note import research_post_and_write_note
+from note_writer.research import url_is_social
 from ops import (
     author_signal,
     eligibility,
@@ -305,6 +306,23 @@ def _recency_ts(p: PostWithContext) -> float:
         return 0.0
 
 
+def _seed_bucket(p: PostWithContext) -> int:
+    """请求者自带「可抓正文」来源的帖优先（1=有，0=没有）。
+
+    2026-12-23 实测动因：真 feed 200 帖里带 request 的 105 条，其中只有 28 条
+    带 suggested_source_links —— 这 28 条的链接是 X 侧人工挑的，命中可核验
+    证据的概率远高于模型自搜；但若链接全是 x.com/instagram 这类社媒，
+    正文抓不到，与「没有链接」等价，所以先过 url_is_social 再判断。
+    与 _claim_checkability 一致：这只改排序，不放宽任何 gate 判据。
+    """
+    links = getattr(p, "suggested_source_links_with_counts", None) or []
+    for item in links[:5]:
+        url = item.get("url") if isinstance(item, dict) else str(item or "")
+        if url and not url_is_social(url):
+            return 1
+    return 0
+
+
 def _reach_bucket(p: PostWithContext) -> int:
     """曝光度粗分桶（log10，10 倍一档）。指标缺失时退回 0，只影响同分排序。
 
@@ -527,7 +545,8 @@ def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
     """
     return sorted(
         posts,
-        key=lambda p: (_expected_crh_bucket(p), _claim_checkability(p), _reach_bucket(p),
+        key=lambda p: (_expected_crh_bucket(p), _claim_checkability(p), _seed_bucket(p),
+                       _reach_bucket(p),
                        _velocity_bucket(p), _recency_ts(p), selection_score(p)),
         reverse=True,
     )
