@@ -626,6 +626,25 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
                     source_authority=src_authority,
                     weak_sources_only=weak_only,
                 )
+        # 2026-12-24 实测账：22:09 / 23:39 / 00:39 三轮都过了 strength≥2 的预检，模型仍然
+        # 回 `*REFUSAL:* NOT ENOUGH EVIDENCE`（每轮 ≈$0.007 白付）。原因是"稀有词重叠≥2"
+        # 只证明词面像，不证明证据能判定：wiki 实体词条（`Starbucks`、`100 metres`）与
+        # 无关 fact-check 也能凑到 2。加一道**来源种类底线**：至少要有一条核查站或权威媒体
+        # （research 已算好 factcheck_hits / authoritative_hits），否则不付这次 LLM。
+        # 代码默认关（"0"），现网用 .env 打开：判定类默认值不进代码，避免把已有单测
+        # 夹具（ResearchResult 只带 urls）全部变成"没到 LLM"。
+        kind_floor = os.getenv("EVIDENCE_KIND_FLOOR", "0").strip()
+        if kind_floor not in ("0", "false", "off", "") \
+                and not (research_result.factcheck_hits or research_result.authoritative_hits):
+            return NoteResult(
+                post=post_with_context,
+                refusal=(f"{NOT_ENOUGH_EVIDENCE} (precheck kind floor: "
+                         f"factcheck={research_result.factcheck_hits} "
+                         f"authoritative={research_result.authoritative_hits})"),
+                context_description=desc,
+                source_authority=src_authority,
+                weak_sources_only=weak_only,
+            )
         block = format_sources_block(research_result)
         if block:
             desc += "\n" + block + "\n"
