@@ -195,10 +195,11 @@ def _log_path() -> str:
 # --- 官方额度闸（2026-12-23）------------------------------------------------
 # GET /2/notes/quota 只认 OAuth2 user token，返回真实 daily_writing_limit /
 # notes_written_in_past_24_hours / remaining_quota / can_write_notes。本地
-# rolling_window 是自己数出来的估算值（.env 里 SERVER_WINDOW_LIMIT=5 只是抄了
-# 一次实测值），一旦官方上调/下调就失准；实测 12-23 官方上限是 5，而本地配置
-# 写的是 10，按 10 跑会把 5 条之后的尝试全撞成 403（每次 403 还会触发
-# submit_guard 收紧当日上限）。所以以官方值为准，本地值只在拿不到官方值时兜底。
+# rolling_window 是自己数出来的估算值（.env 里 SERVER_WINDOW_LIMIT 只是抄某次
+# 实测值，2026-12-23 当天就从 5 涨到 10，说明它随产出动态变化）；一旦官方上调/
+# 下调，本地值就失准，按低估跑等于自我限流，按高估跑会把超出部分全撞成 403
+# （每次 403 还会触发 submit_guard 收紧当日上限）。所以以官方值为准，本地值只
+# 在拿不到官方值时兜底。
 def _official_quota_enabled() -> bool:
     return os.getenv("OFFICIAL_QUOTA_GATE", "true").strip().lower() not in ("false", "0", "no")
 
