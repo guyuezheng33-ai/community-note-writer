@@ -481,14 +481,29 @@ def _claim_checkability(p: PostWithContext) -> int:
     """
     cues = ("false", "misleading", "misleadingly", "no evidence", "not true",
             "fake", "hoax", "wrong", "inaccurate", "outdated", "misquote",
-            "debunk", "conspiracy", "fabricat", "fake statistic", "cherry-pick")
+            "debunk", "conspiracy", "fabricat", "fake statistic", "cherry-pick",
+            # 2026-12-23：真实 request suggestion 的措辞（实测样例："Poster claims
+            # police solicited sex in video. No such thing occurred in video"）
+            "no such", "did not", "didn't", "never happened", "out of context",
+            "old video", "recycled", "parody", "satire", "miscaption", "wrong year",
+            "ai-generated", "doctored", "edited video")
     score = 0
+    sug_text = ""
     for s in (getattr(p, "note_request_suggestions", None) or [])[:5]:
-        # 线上是 dict，测试/边界里可能只有 id 之类的标量，统一转成可检索文本。
-        text = " ".join(str(v) for v in s.values()).lower() if isinstance(s, dict) else str(s).lower()
+        # 线上是 dict（key: suggestion），测试/边界里可能只有 id 之类的标量。
+        if isinstance(s, dict):
+            text = (s.get("suggestion") or s.get("text") or "").lower()
+            if not text:
+                text = " ".join(str(v) for k, v in s.items() if k != "suggestion_id").lower()
+        else:
+            text = str(s).lower()
+        sug_text += " " + text
         if any(c in text for c in cues):
-            score += 1
+            score += 2
             break
+    # 请求者愿意写一句成文理由（而不是只点按钮），本身说明该帖争议点明确。
+    if len(sug_text.strip()) >= 20:
+        score += 1
     body = (getattr(getattr(p, "post", None), "text", "") or "")
     if re.search(r"\d", body) and (re.search(r"%|\bpercent\b|\bbillion\b|\bmillion\b", body.lower())
                                    or re.search(r"\b(19|20)\d{2}\b", body)):

@@ -415,6 +415,49 @@ def official_probe_query(web_query: str) -> str:
             f"OR site:gov {web_query}")
 
 
+_RARE_TOKEN_RE = re.compile(
+    r"[A-Za-z][A-Za-z0-9]{5,}"
+    r"|\d[\d,]{1,}(?:\.\d+)?\s*(?:%|percent|billion|million|trillion)?"
+)
+
+
+def rare_tokens(text: str, limit: int = 14) -> list[str]:
+    """抽出"够长/够具体"的词与数字，用来判断来源是否真的在讲同一件事。
+
+    2026-12-23 实测动因：`is_relevant` 只要命中**任意** query 词就放行，于是
+    「video / fact / fake / check」这类泛词让 leadstories 上任何一条 hoax-alert
+    都过关——同一帖的来源块里同时出现"Lavrov 假照片""Costco 卖女用安全套"，
+    与本帖毫无关系，模型据此只能拒答或错引。这里改用稀有词的**重叠数量**打分，
+    数字（$308 / 4.2 billion / 2026）按双倍权重计，因为它最不可能巧合重叠。
+    """
+    out: list[str] = []
+    for m in _RARE_TOKEN_RE.findall(text or ""):
+        key = m.lower().strip()
+        if key in _STOPWORDS or key in out:
+            continue
+        out.append(key)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _is_numeric_token(token: str) -> bool:
+    return bool(re.match(r"\d", token))
+
+
+def relevance_strength(source: "SourceItem", claim: str) -> int:
+    """来源与主张的稀有词重叠强度（URL slug + 标题 + 摘要都算，数字权重 2）。"""
+    tokens = rare_tokens(claim)
+    if not tokens:
+        return 0
+    hay = f"{source.title} {source.snippet} {source.url}".lower().replace("-", " ").replace("_", " ")
+    score = 0
+    for t in tokens:
+        if t.replace("-", " ") in hay:
+            score += 2 if _is_numeric_token(t) else 1
+    return score
+
+
 def is_external_source(url: str) -> bool:
     """是否是可引用的外部网页来源（过滤 X 站内短链/推文）。"""
     try:
@@ -1083,6 +1126,7 @@ def research_urls(
     url_probe=None,
     provider_fetch=None,
     seed_urls: list[str] | None = None,
+    request_context: str = "",
 ) -> ResearchResult:
     """执行外接检索并返回带真实标题/摘要的来源。任何失败都返回空、不伪造。
 
@@ -1092,7 +1136,15 @@ def research_urls(
     """
     if os.getenv("OPENWEIGHT_RESEARCH", "true").strip().lower() in ("false", "0", "no"):
         return ResearchResult(reason="research disabled by OPENWEIGHT_RESEARCH", available=False)
-    queries = build_queries(post_text)
+    # 2026-12-23：请求者在 note request 里写的理由（"这条帖说 X，但事实是 Y"）是
+    # 定位"争议事实"的最强信号，比帖文本身的梗/吐槽包含更多可检索的实体与断言。
+    # 实测：400 帖里只有 ~2 条能过闸，而 request suggestion 里明说"Poster claims
+    # police solicited sex in video. No such thing occurred"，帖文却没有可检索事实。
+    # 把这份理由并入 query 提取源，帖文仍是 claim 主体（不改写注对象）。
+    query_text = post_text or ""
+    if (request_context or "").strip():
+        query_text = f"{query_text} {request_context.strip()}"
+    queries = build_queries(query_text)
     cjk_query = ""
     # 2026-12-23：非拉丁文字帖（日/中/韩）在旧实现里被 `[A-Za-z]` 抽词直接判
     # "no query terms extracted" → 0 来源 → 必然拒答。实测 2135500237007659358
@@ -1117,8 +1169,20 @@ def research_urls(
     # 主路径：web search，多词 query（DDG 支持多词，能拿权威外部来源）。
     # 非拉丁帖的 CJK 片段要原样当 query：build_web_query 的抽词正则只认拉丁字母，
     # 传进去会被清空。
-    web_query = cjk_query or build_web_query(post_text, words=queries)
+    web_query = cjk_query or build_web_query(query_text, words=queries)
+    # 相关性尺子以最终 web_query 为准：post_text 本身可能只有两三个词（测试与短帖），
+    # 用它当 claim 会让所有来源都算 0 重叠。
+    claim_for_rel = web_query or query_text or (post_text or "")
     web_sources = web_search_sources(web_query, web_fetch=web_fetch, claim=post_text)
+    # 2026-12-23：合并请求理由会把 query 拉向"请求者关心的事实"；万一那条事实搜不到
+    # （请求理由本身是情绪化吐槽），用纯帖文 query 再搜一次兜底，避免一条通道空手而归。
+    if not web_sources and (request_context or "").strip():
+        alt_query = build_web_query(post_text, words=build_queries(post_text))
+        if alt_query and alt_query != web_query:
+            web_sources = web_search_sources(alt_query, web_fetch=web_fetch, claim=post_text)
+            if web_sources:
+                reasons.append("fallback_post_text_query")
+                web_query = alt_query
     # 2026-12-23：主通道也开始做**逐源相关性**校验。实测证据：帖子讲"这条推文怎么被
     # 秒删"，主通道却注入了 politifact 2017 年 Trump/Luther Strange 的核查页和
     # factcheck.org 2021 年 Dominion 的文章——域名权威但内容与本帖无关，模型据此只能
@@ -1129,8 +1193,16 @@ def research_urls(
     ):
         from note_writer.search_providers import is_relevant as _rel_main
 
-        kept_main = [s for s in web_sources if _rel_main(s, web_query)]
-        dropped_main = len(web_sources) - len(kept_main)
+        # 先按"稀有词重叠数"分级：>=2 视为真的在讲同一件事；一条都没有时退回旧的
+        # 任意词命中，但最多留 2 条，避免整个来源块被同域名的无关核查页占满。
+        scored = [(relevance_strength(s, claim_for_rel), s) for s in web_sources]
+        strong = [s for n, s in scored if n >= 2]
+        if strong:
+            dropped_main = len(web_sources) - len(strong)
+            kept_main = strong
+        else:
+            kept_main = [s for s in web_sources if _rel_main(s, web_query)][:2]
+            dropped_main = len(web_sources) - len(kept_main)
         if dropped_main:
             reasons.append(f"main_offtopic_dropped {dropped_main}")
         web_sources = kept_main
@@ -1168,12 +1240,13 @@ def research_urls(
         "false", "0", "no",
     )
     if factcheck_enabled:
-        from note_writer.search_providers import is_relevant as _is_relevant
-
         fc_query = web_query + " fact check"
         for s in web_search_sources(fc_query, web_fetch=web_fetch):
             if s.url not in {x.url for x in found_src}:
-                if rel_filter and not _is_relevant(s, web_query):
+                # 2026-12-23：增量通道改用"稀有词重叠强度"，与主通道同一把尺。
+                # 旧判据只要命中任意词，导致同一帖被塞进 Lavrov/Costco 这类无关
+                # hoax-alert 页；这里要求强度 >=2，强度不足再退回任意词命中。
+                if rel_filter and relevance_strength(s, claim_for_rel) < 2:
                     continue
                 found_src.append(s)
         reasons.append("factcheck_query done")
@@ -1186,7 +1259,7 @@ def research_urls(
             sq = site_probe_query(web_query)
             for s in web_search_sources(sq, web_fetch=web_fetch):
                 if s.url not in {x.url for x in found_src}:
-                    if rel_filter and not _is_relevant(s, web_query):
+                    if rel_filter and relevance_strength(s, claim_for_rel) < 2:
                         continue
                     found_src.append(s)
             reasons.append("site_probe done")
@@ -1199,7 +1272,7 @@ def research_urls(
             oq = official_probe_query(web_query)
             for s in web_search_sources(oq, web_fetch=web_fetch):
                 if s.url not in {x.url for x in found_src}:
-                    if rel_filter and not _is_relevant(s, web_query):
+                    if rel_filter and relevance_strength(s, claim_for_rel) < 2:
                         continue
                     found_src.append(s)
             reasons.append("official_probe done")

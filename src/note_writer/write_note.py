@@ -576,7 +576,16 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
             u = (s.get("url") or s.get("link") or "") if isinstance(s, dict) else ""
             if u:
                 seed_urls.append(u)
-        research_result = research_urls(post_with_context.post.text or "", seed_urls=seed_urls)
+        # 2026-12-23：请求者写下的理由（"poster claims X, but Y"）并入检索 query，
+        # 让"争议事实"而不是"帖文里的梗"决定搜什么；gate 判据不变。
+        req_ctx = " ".join(
+            (s.get("suggestion") or s.get("text") or "")
+            for s in (getattr(post_with_context, "note_request_suggestions", None) or [])[:3]
+            if isinstance(s, dict)
+        ).strip()
+        research_result = research_urls(
+            post_with_context.post.text or "", seed_urls=seed_urls, request_context=req_ctx
+        )
         src_authority = research_result.authority_score
         weak_only = research_result.weak_only
         block = format_sources_block(research_result)
