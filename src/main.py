@@ -487,6 +487,48 @@ def _expected_crh_bucket(p: PostWithContext) -> int:
     return round(_TRUSTED_TRAFFIC_SIZE_EV[k] * _age_mult(p) * 1000)
 
 
+_CLAIM_CUES = ("false", "misleading", "misleadingly", "no evidence", "not true",
+               "fake", "hoax", "wrong", "inaccurate", "outdated", "misquote",
+               "debunk", "conspiracy", "fabricat", "fake statistic", "cherry-pick",
+               # 2026-12-23：真实 request suggestion 的措辞（实测样例："Poster claims
+               # police solicited sex in video. No such thing occurred in video"）
+               "no such", "did not", "didn't", "never happened", "out of context",
+               "old video", "recycled", "parody", "satire", "miscaption", "wrong year",
+               "ai-generated", "doctored", "edited video")
+
+
+def _request_suggestion_text(p: PostWithContext) -> str:
+    """把该帖所有 request suggestion 拼成一段小写文本（线上是 dict，测试里可能是标量）。"""
+    out = ""
+    for s in (getattr(p, "note_request_suggestions", None) or [])[:5]:
+        if isinstance(s, dict):
+            text = (s.get("suggestion") or s.get("text") or "").lower()
+            if not text:
+                text = " ".join(str(v) for k, v in s.items() if k != "suggestion_id").lower()
+        else:
+            text = str(s).lower()
+        out += " " + text
+    return out
+
+
+def _claim_substance(p: PostWithContext) -> bool:
+    """硬门槛用的二值判据：这帖到底有没有「可被外部来源核实/推翻」的东西。
+
+    与 _claim_checkability（排序分）刻意分开：排序分里"请求者写了 ≥20 字"也加
+    1 分，那只是"有人认真看了"，不足以证明帖里有事实争议——用它做硬门槛等于
+    谁都能过。这里只认两类硬信号：
+      1) 请求文案里出现事实性指控词（false / misleading / no such / recycled …）；
+      2) 正文里出现可对照的数字口径（百分比、量级）或年份。
+    """
+    if any(c in _request_suggestion_text(p) for c in _CLAIM_CUES):
+        return True
+    body = (getattr(getattr(p, "post", None), "text", "") or "")
+    if re.search(r"\d", body) and (re.search(r"%|\bpercent\b|\bbillion\b|\bmillion\b", body.lower())
+                                   or re.search(r"\b(19|20)\d{2}\b", body)):
+        return True
+    return False
+
+
 def _claim_checkability(p: PostWithContext) -> int:
     """主张可检验性：优先"可被外部来源证实/推翻"的帖，压掉纯观点空转。
 
@@ -497,28 +539,11 @@ def _claim_checkability(p: PostWithContext) -> int:
     为事实性错误；主张本身带数字（百分比、量级、年份）也说明它有可对照的口径。
     这只是一个排序偏好，不放宽任何 gate 判据。
     """
-    cues = ("false", "misleading", "misleadingly", "no evidence", "not true",
-            "fake", "hoax", "wrong", "inaccurate", "outdated", "misquote",
-            "debunk", "conspiracy", "fabricat", "fake statistic", "cherry-pick",
-            # 2026-12-23：真实 request suggestion 的措辞（实测样例："Poster claims
-            # police solicited sex in video. No such thing occurred in video"）
-            "no such", "did not", "didn't", "never happened", "out of context",
-            "old video", "recycled", "parody", "satire", "miscaption", "wrong year",
-            "ai-generated", "doctored", "edited video")
+    cues = _CLAIM_CUES
     score = 0
-    sug_text = ""
-    for s in (getattr(p, "note_request_suggestions", None) or [])[:5]:
-        # 线上是 dict（key: suggestion），测试/边界里可能只有 id 之类的标量。
-        if isinstance(s, dict):
-            text = (s.get("suggestion") or s.get("text") or "").lower()
-            if not text:
-                text = " ".join(str(v) for k, v in s.items() if k != "suggestion_id").lower()
-        else:
-            text = str(s).lower()
-        sug_text += " " + text
-        if any(c in text for c in cues):
-            score += 2
-            break
+    sug_text = _request_suggestion_text(p)
+    if any(c in sug_text for c in cues):
+        score += 2
     # 请求者愿意写一句成文理由（而不是只点按钮），本身说明该帖争议点明确。
     if len(sug_text.strip()) >= 20:
         score += 1
@@ -527,6 +552,46 @@ def _claim_checkability(p: PostWithContext) -> int:
                                    or re.search(r"\b(19|20)\d{2}\b", body)):
         score += 1
     return score
+
+
+def _claim_floor_min() -> int:
+    """纯观点帖硬门槛（CLAIM_SUBSTANCE_FLOOR，默认 1；0/false/off=关闭）。"""
+    raw = os.getenv("CLAIM_SUBSTANCE_FLOOR", "1").strip().lower()
+    if raw in ("", "0", "false", "no", "off"):
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 1
+
+
+def _claim_pool_min() -> int:
+    """断供保护线（CLAIM_POOL_MIN，默认 40）：剔完不足这个数就整体放宽。"""
+    try:
+        return max(0, int(os.getenv("CLAIM_POOL_MIN", "40").strip()))
+    except ValueError:
+        return 40
+
+
+def _apply_claim_floor(posts: list[PostWithContext]) -> tuple[list[PostWithContext], int]:
+    """把「请求文案里没有任何事实性指控、正文也没有可对照数字」的帖剔掉。
+
+    2026-12-23 实测动因：12:05 那轮 33 次尝试 = 31×NOT ENOUGH EVIDENCE +
+    2×NO NOTE NEEDED + 1 条成 note（转化率约 3%）。逐个看被拒的帖，请求文案
+    里几乎都没有「这是假的/错的/过时/断章取义」这类事实性指控，正文也没有
+    年份、百分比之类的可对照口径——这类帖起草注定空转，先剔掉能把每轮预算
+    集中到真有争议点的帖上。
+
+    断供保护：剔完不足 CLAIM_POOL_MIN 条就整体放宽（原样返回），宁可多烧
+    几次 LLM，也不能让这一轮没帖可处理。只决定「处理谁」，不改 gate 判据。
+    """
+    floor = _claim_floor_min()
+    if floor <= 0 or not posts:
+        return posts, 0
+    kept = [p for p in posts if _claim_substance(p)]
+    if len(kept) < _claim_pool_min():
+        return posts, 0
+    return kept, len(posts) - len(kept)
 
 
 def _rank_posts(posts: list[PostWithContext]) -> list[PostWithContext]:
@@ -1378,6 +1443,11 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
         print("Post filters: " + ", ".join(f"{k} dropped {v}" for k, v in fstats.items() if v)
               + f" -> {len(posts)} left")
         _log(ctx, "run", "-", decision="post_filters", **fstats, left=len(posts))
+    # 2026-12-23：纯观点帖硬门槛（断供时自动放宽，见 _apply_claim_floor）。
+    posts, dropped_claim = _apply_claim_floor(posts)
+    if dropped_claim:
+        print(f"Claim-substance filter: dropped {dropped_claim} opinion-only -> {len(posts)} left")
+        _log(ctx, "run", "-", decision="claim_floor", dropped=dropped_claim, left=len(posts))
     if not posts and pre_request:
         # 兜底：这一轮确实一条「至少 2 人请求」的帖都没有。按 2 -> 1 -> 0 逐级放宽，
         # 只要还有人请求就优先用请求帖（配额只被通过 gate 的提交消耗，处理
