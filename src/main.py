@@ -567,6 +567,12 @@ def _cache_primary_mode() -> bool:
     names = [b.strip().lower() for b in os.getenv("SEARCH_BACKENDS", "").split(",") if b.strip()]
     if "cache" not in names:
         return False
+    # 2026-12-23 17:5x：新增 wikifacts 这类真能检索的后端后，覆盖率闸必须让路——
+    # 它原本是"只有人工缓存能动"时的止血阀。只要 backends 里出现 cache 之外的
+    # 可用检索后端（harnyx 除外：它在无余额时不可用，由 HARNYX_CREDIT_CONFIRMED 管），
+    # 就不按覆盖率整轮跳过。
+    if any(n not in ("cache", "harnyx") for n in names):
+        return False
     return os.getenv("HARNYX_CREDIT_CONFIRMED", "0").strip().lower() not in ("1", "true", "yes")
 
 

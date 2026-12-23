@@ -98,6 +98,34 @@ _STOPWORDS = {
     "much", "many", "lot", "lots", "own", "same", "such", "see", "seen",
 }
 
+# 2026-12-23 18:0x 实测 bug：波斯文帖「فیلم، برخاستن ... https://t.co/i5qbcxqRmd」
+# 走拉丁词抽取，只抽出 {"https","i5qbcxqrmd"} 两个词，检索就此报废
+# （reason: web_search empty (health=wikifacts:empty_results)）。两处修：
+# 1) 抽词前先剥链接，并把 URL 碎片词拉黑；2) 非拉丁脚本走整句片段兜底。
+_URL_WORDS = {"http", "https", "www", "tco", "pic", "twitter", "amp", "utm"}
+_SCRIPT_RE = re.compile(
+    r"[\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f]"
+)
+
+
+def _script_phrase(text: str) -> list[str]:
+    """非拉丁帖的兜底 query：取"CJK/脚本字符最多、长度最长"的句段截前 40 字。
+
+    不做分词、不翻译——检索仍交给真实通道；这里只保证 query 不是 URL 碎片。
+    """
+    if _CJK_RE.search(text):
+        p = _cjk_phrase(text)
+        return [p] if p else []
+    if not _SCRIPT_RE.search(text):
+        return []
+    segs = [s.strip(" \t#@\"'“”") for s in re.split(r"[。、．.！？!?،؛\n…]+", text)]
+    segs = [s for s in segs if len(s) >= 6]
+    if not segs:
+        return []
+    best = max(segs, key=lambda s: (len(_SCRIPT_RE.findall(s)), len(s)))
+    return [" ".join(best.split())[:40]]
+
+
 def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     """从帖文抽关键词作为检索 query（确定性，无模型参与）。
 
@@ -106,13 +134,14 @@ def build_queries(post_text: str, max_queries: int = 2) -> list[str]:
     401 Unauthorized（证据：_acceptance_20261129/recent_query_scope.txt）。
     因此每条 query 只放一个高信息词，逐条检索，不再把多个词拼成一条。
     """
+    text = strip_links_and_handles(post_text or "")
     words = [
         w.lower()
-        for w in re.findall(r"[A-Za-z][A-Za-z0-9_'-]{2,}", post_text or "")
-        if w.lower() not in _STOPWORDS
+        for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", text)
+        if w.lower() not in _STOPWORDS and w.lower() not in _URL_WORDS
     ]
     if not words:
-        return []
+        return _script_phrase(text)
     freq: dict[str, int] = {}
     for w in words:
         freq[w] = freq.get(w, 0) + 1
@@ -941,6 +970,42 @@ _BACKEND_PARSE = {"bingnews": parse_bingnews_rss, "bing": parse_bing_sources,
                   "ddg": parse_web_sources,
                   "wikimedia": parse_wikimedia_sources,
                   "ddgia": parse_ddgia_sources}
+
+# 2026-12-23：wikimedia 只回搜索片段（约 150 字），起草端经常判"证据不足"。
+# 这里加两层版本：search 找到条目后，对前 3 条取 intro extract（plaintext），
+# 把正文塞回同一个 JSON 形状。仍然零成本、无 key、不依赖代理节点是否被风控。
+_WIKI_EXTRACT_MAX = 3
+_WIKI_EXTRACT_CHARS = 900
+
+
+def _fetch_wikifacts(q: str, wf, t: int) -> str:
+    page = _BACKEND_FETCH["wikimedia"](q, wf, t)
+    items = parse_wikimedia_sources(page)
+    if not items:
+        return page
+    titles = [i.title for i in items[:_WIKI_EXTRACT_MAX]]
+    ex = wf(_WIKI_API, {"action": "query", "prop": "extracts", "exintro": "1",
+                        "explaintext": "1", "redirects": "1", "format": "json",
+                        "titles": "|".join(titles)}, _WIKI_API_HDR, t)
+    import json as _json
+    try:
+        data = _json.loads(ex or "")
+    except ValueError:
+        return page
+    pages = ((data.get("query") or {}).get("pages")) or {}
+    filled = []
+    for _pid, p in pages.items():
+        title = str(p.get("title") or "").strip()
+        extract = _clean_text(str(p.get("extract") or ""))[:_WIKI_EXTRACT_CHARS]
+        if title and extract:
+            filled.append({"title": title, "snippet": extract})
+    if not filled:
+        return page
+    return _json.dumps({"query": {"search": filled}})
+
+
+_BACKEND_FETCH["wikifacts"] = _fetch_wikifacts
+_BACKEND_PARSE["wikifacts"] = parse_wikimedia_sources
 _BACKEND_HEALTH = {
     "bingnews": bingnews_page_health,
     "bing": bing_page_health,
@@ -949,6 +1014,8 @@ _BACKEND_HEALTH = {
     "ddgia": ddgia_page_health,
 }
 
+
+_BACKEND_HEALTH["wikifacts"] = wikimedia_page_health
 
 _BACKEND_FAILS: dict[str, int] = {}
 _DOWN_AFTER = 2

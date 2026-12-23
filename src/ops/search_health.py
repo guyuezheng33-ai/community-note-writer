@@ -69,13 +69,13 @@ def ddg_alive(fetch=None) -> tuple[bool, str]:
     return True, f"ok:{len(items)}"
 
 
-def cache_coverage(posts, limit: int = 15) -> tuple[int, int]:
-    """抽样估算"本轮候选里有多少条已经有缓存来源"。
+def cache_coverage(posts, limit: int = 200) -> tuple[int, int]:
+    """算"本轮候选里有多少条已经有缓存来源"。
 
-    只算本地文件、不联网、不调 LLM。缓存非空 ≠ 本轮有覆盖率：缓存 key 是按 query
-    算的，而 query 由帖文内容决定，昨天的缓存大概率对不上今天的 feed。空转实录
-    （2026-12-23 16:16-16:36）：缓存有 6 个 key，但 9 条候选 0 命中，整轮全是
-    NOT ENOUGH EVIDENCE，白花约 $0.03。所以轮前必须按真实 query 算覆盖率。
+    2026-12-23 实测教训（这是本闸的第二版）：第一版只抽样前 15 条就判"0 命中，
+    整轮跳过"，但真实 feed 里覆盖是散落的——同一次 200 条 feed 中，法文医疗帖在
+    第 7 位附近有缓存、前面十几条全没有，抽样 15 条直接把整轮误杀。算 query 只是
+    字符串运算 + 本地文件 stat，200 条也只要毫秒级，所以默认全量算。
     """
     try:
         from note_writer import research
@@ -204,7 +204,7 @@ def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
     q = query or "Wikipedia"
     detail: dict[str, str] = {}
     ok_any = False
-    for name in ("wikimedia", "ddgia"):
+    for name in ("wikifacts", "wikimedia", "ddgia"):
         try:
             page = research._BACKEND_FETCH[name](q, fetch or _requests_fetch, 15)
             health = research._BACKEND_HEALTH[name](page)
@@ -247,14 +247,31 @@ def retrieval_ok(fetch=None) -> tuple[bool, dict]:
         return True, detail
     ddg_ok, ddg_msg = ddg_alive(fetch)
     harnyx_ok, harnyx_msg = harnyx_alive()
+    # 2026-12-23 17:5x 新增 wikifacts：wikimedia 只给 150 字搜索片段时起草端常判
+    # 证据不足；wikifacts 抓条目 intro 正文（约 900 字），实测能给出像
+    # "IRIS Makran was the lead forward base ship ..." 这种可直接引用的句子。
+    # 只要它出现在 SEARCH_BACKENDS 里就实际探一次，通过即视为可用通道。
+    wiki_ok, wiki_msg = False, "not_selected"
+    # 只认 wikifacts（带条目正文的版本）。普通 wikimedia 仍按"弱通道"处理：
+    # 2026-12-23 实测它只给 150 字搜索片段，整轮 12 次尝试 0 产出。
+    if "wikifacts" in backends:
+        from note_writer import research as _r
+
+        try:
+            page = _r._BACKEND_FETCH["wikifacts"]("Wikipedia", fetch or _requests_fetch, 20)
+            health = _r._BACKEND_HEALTH["wikifacts"](page)
+        except Exception as exc:  # noqa: BLE001
+            health = f"error:{type(exc).__name__}"
+        wiki_msg = f"wikifacts:{health}"
+        wiki_ok = str(health).startswith("ok")
     allow_weak = os.getenv("ALLOW_STRUCTURED_ONLY", "0").strip().lower() in ("1", "true", "yes")
     # 弱通道探测只在显式允许时才做：既省一次网络请求，也避免单测误触发真实网络。
     if allow_weak:
         struct_ok, struct_detail = structured_alive(fetch=fetch)
     else:
         struct_ok, struct_detail = False, {"wikimedia": "skipped", "ddgia": "skipped"}
-    strong = ddg_ok or harnyx_ok
-    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, **struct_detail,
+    strong = ddg_ok or harnyx_ok or wiki_ok
+    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, "wiki": wiki_msg, **struct_detail,
               "backends": ",".join(backends),
               "strong": str(strong)}
     return (strong or (struct_ok and allow_weak)), detail
