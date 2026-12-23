@@ -64,6 +64,19 @@ class TestRetrievalOk(TestCase):
         self.assertTrue(ok)
 
 
+class TestThresholds(TestCase):
+    def test_no_progress_abort_minutes_default_and_zero(self):
+        from main import _no_progress_abort_minutes
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NO_PROGRESS_ABORT_MINUTES", None)
+            self.assertEqual(_no_progress_abort_minutes(), 10.0)
+        with mock.patch.dict(os.environ, {"NO_PROGRESS_ABORT_MINUTES": "0"}):
+            self.assertEqual(_no_progress_abort_minutes(), 0.0)
+        with mock.patch.dict(os.environ, {"NO_PROGRESS_ABORT_MINUTES": "6"}):
+            self.assertEqual(_no_progress_abort_minutes(), 6.0)
+
+
 class TestSearchDeadStreak(TestCase):
     def test_counts_consecutive_evidence_refusals(self):
         outs = [("submitted", "-"), ("skip", "NOT ENOUGH EVIDENCE (precheck strength=0<1)"),

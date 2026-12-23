@@ -530,6 +530,18 @@ def _claim_substance(p: PostWithContext) -> bool:
     return False
 
 
+def _no_progress_abort_minutes() -> float:
+    """多久没有任何 note 产出就收轮（NO_PROGRESS_ABORT_MINUTES，默认 10；0=关闭）。
+
+    2026-12-23 实测：检索通道半死时（连接超时而非秒失败），单帖能拖几分钟，
+    一轮跑满 100 分钟预算却 0 产出。这不只是 token，更是把当天额度窗口整段占掉。
+    """
+    try:
+        return max(0.0, float(os.getenv("NO_PROGRESS_ABORT_MINUTES", "10").strip() or 10))
+    except ValueError:
+        return 10.0
+
+
 def _search_dead_abort_after() -> int:
     """连续多少次"证据不足"就判定检索断线并收轮（SEARCH_DEAD_ABORT_AFTER，默认 8；0=关闭）。"""
     try:
@@ -1594,6 +1606,9 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     # 被强杀（强杀会留下未写完的 run 记录）。RUN_BUDGET_MINUTES=0 表示不限。
     budget_min = float(os.getenv("RUN_BUDGET_MINUTES", "0") or 0)
     deadline = (time.monotonic() + budget_min * 60) if budget_min > 0 else None
+    # 无产出熔断：时间过半（默认 10 分钟）仍一条 note 都没产出，就收轮。
+    np_min = _no_progress_abort_minutes()
+    no_progress_deadline = (time.monotonic() + np_min * 60) if np_min > 0 else None
     outcomes = []
     step = max(1, concurrency)
     per_run_cap = _notes_per_run_cap()
@@ -1630,6 +1645,16 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
                   "unprocessed (already-submitted notes are final).")
             _log(ctx, "run", "-", decision="budget_exhausted", skipped=left)
             break
+        if no_progress_deadline is not None and time.monotonic() > no_progress_deadline:
+            good = sum(1 for o in outcomes if o[0] in ("submitted", "dry"))
+            if good == 0:
+                left = len(posts) - i
+                print(f"No-progress abort: {np_min:.0f} min elapsed with 0 notes; "
+                      f"stopping with {left} posts unprocessed (no attempted marks).")
+                _log(ctx, "run", "-", decision="no_progress_abort", skipped=left,
+                     minutes=np_min, processed=len(outcomes))
+                ctx["halt_reason"] = f"no_progress_abort ({np_min:.0f}min,0 notes)"
+                break
         chunk = posts[i:i + step]
         # 2026-12-14：单帖异常不得炸掉整轮。实测一条非法 misleading_tag 让
         # MisleadingTag(t) 抛 ValueError，f.result() 直接把整个 run 带崩、当天额度报废。
