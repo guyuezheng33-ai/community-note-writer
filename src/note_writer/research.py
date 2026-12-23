@@ -1077,6 +1077,22 @@ def cache_sources(query: str) -> list[SourceItem]:
     return out
 
 
+def _trace_cache(query: str, hits: int) -> None:
+    """SEARCH_CACHE_TRACE 打开时把 (query, key, 命中数) 落盘，供人工只看真正缺的条目。"""
+    import json
+    import os
+
+    path = os.getenv("SEARCH_CACHE_TRACE")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"query": query, "key": _cache_key(query), "hits": hits},
+                                ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def _dump_query(query: str, claim: str | None) -> None:
     """把本应发出去的 query 追加到 SEARCH_QUERY_DUMP（人工检索清单）。"""
     import json
@@ -1147,6 +1163,7 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
             attempts.append(f"cache:{len(items)}")
             WEB_SEARCH_STATUS.update(last="ok" if items else "cache:miss",
                                      backend=name, attempts="; ".join(attempts))
+            _trace_cache(query, len(items))
             if items:
                 return items
             continue
