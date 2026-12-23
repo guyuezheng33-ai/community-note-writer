@@ -40,6 +40,13 @@ class TestDdgAlive(TestCase):
 
 
 class TestRetrievalOk(TestCase):
+    def setUp(self):
+        # 现网 .env 可能含 cache 后端（离线证据桥）；判死用例必须固定在"无强通道"配置下，
+        # 否则本机 .env 一变，断言语义就漂了。
+        patcher = mock.patch.dict(os.environ, {"SEARCH_BACKENDS": "ddg,wikimedia,ddgia"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_dead_when_ddg_challenges_and_harnyx_offline(self):
         with mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_key")):
             ok, detail = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
@@ -97,6 +104,32 @@ class TestRetrievalOk(TestCase):
         with mock.patch.object(search_health, "harnyx_alive", return_value=(True, "ok")):
             ok, _ = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
         self.assertTrue(ok)
+
+    def test_cache_backend_counts_as_strong(self):
+        # 离线证据桥：SEARCH_BACKENDS 含 cache 且缓存有内容时，不联网也是强通道。
+        import tempfile
+
+        tmp = tempfile.mkdtemp()
+        (Path(tmp) / "abc123.json").write_text('{"sources": []}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SEARCH_BACKENDS": "cache", "SEARCH_CACHE_DIR": tmp}):
+            with mock.patch.object(search_health, "ddg_alive", return_value=(False, "challenge")), \
+                 mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_credits")):
+                ok, detail = search_health.retrieval_ok()
+        self.assertTrue(ok)
+        self.assertEqual(detail["strong"], "True")
+        self.assertEqual(detail["cache"], "ok:1")
+
+    def test_empty_cache_is_not_a_channel(self):
+        # 空缓存 = 没有来源可用，轮前体检必须判死，否则整轮起草全拒、白烧 token。
+        import tempfile
+
+        tmp = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"SEARCH_BACKENDS": "cache", "SEARCH_CACHE_DIR": tmp}):
+            with mock.patch.object(search_health, "ddg_alive", return_value=(False, "challenge")), \
+                 mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_credits")):
+                ok, detail = search_health.retrieval_ok()
+        self.assertFalse(ok)
+        self.assertEqual(detail["strong"], "False")
 
 
 class TestThresholds(TestCase):

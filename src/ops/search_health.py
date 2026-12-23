@@ -160,14 +160,35 @@ def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
     return ok_any, detail
 
 
+def _cache_count() -> int:
+    """人工检索缓存里已有多少条来源文件（空缓存不算可用通道）。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    d = Path(os.getenv("SEARCH_CACHE_DIR") or (root / "data" / "ops" / "search_cache"))
+    if not d.is_absolute():
+        d = root / d
+    try:
+        return sum(1 for p in d.glob("*.json") if p.is_file())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def retrieval_ok(fetch=None) -> tuple[bool, dict]:
     """返回 (是否可用, 明细)。
 
     2026-12-23 实测：只靠结构化通道（维基百科 + DDG 即时问答）跑整轮，12 次尝试
     0 产出——它们能搜到"实体条目"，但几乎不含帖子在说的那条具体事实，所以预检
-    强度恒为 0，整轮白花 ~$0.04。因此默认只认"强通道"（ddg 网页结果 / Harnyx），
-    结构化通道仅用于明细展示；确实想只跑弱通道时置 ALLOW_STRUCTURED_ONLY=1。
+    强度恒为 0，整轮白花 ~$0.04。因此默认只认"强通道"（ddg 网页结果 / Harnyx /
+    人工检索缓存），结构化通道仅用于明细展示；确实想只跑弱通道时置
+    ALLOW_STRUCTURED_ONLY=1。
     """
+    backends = [b.strip().lower() for b in os.getenv("SEARCH_BACKENDS", "").split(",") if b.strip()]
+    cached = _cache_count() if "cache" in backends else 0
+    if cached:
+        # 缓存后端是本地文件，不联网、不受封禁影响，有内容才算强通道。
+        detail = {"cache": f"ok:{cached}", "backends": ",".join(backends), "strong": "True"}
+        return True, detail
     ddg_ok, ddg_msg = ddg_alive(fetch)
     harnyx_ok, harnyx_msg = harnyx_alive()
     allow_weak = os.getenv("ALLOW_STRUCTURED_ONLY", "0").strip().lower() in ("1", "true", "yes")
@@ -178,5 +199,6 @@ def retrieval_ok(fetch=None) -> tuple[bool, dict]:
         struct_ok, struct_detail = False, {"wikimedia": "skipped", "ddgia": "skipped"}
     strong = ddg_ok or harnyx_ok
     detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, **struct_detail,
+              "backends": ",".join(backends),
               "strong": str(strong)}
     return (strong or (struct_ok and allow_weak)), detail

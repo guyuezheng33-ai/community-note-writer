@@ -1023,6 +1023,78 @@ def _engine_sources(name: str, query: str, attempts: list[str],
     return []
 
 
+_CACHE_BACKEND = "cache"
+
+
+def _cache_dir() -> str:
+    import os
+
+    return os.getenv("SEARCH_CACHE_DIR", "data/ops/search_cache")
+
+
+def _cache_key(query: str) -> str:
+    """查询串归一化后取 sha1，保证"同一个 query 只抓一次"。"""
+    import hashlib
+    import os
+    import re as _re
+
+    norm = _re.sub(r"\s+", " ", (query or "").strip().lower())
+    salt = os.getenv("SEARCH_CACHE_SALT", "")
+    return hashlib.sha1((salt + norm).encode("utf-8")).hexdigest()[:20]
+
+
+def cache_sources(query: str) -> list[SourceItem]:
+    """从本地检索缓存取来源（浏览器人工过验证码后写入的 Bing/DDG 结果）。
+
+    2026-12-23：本机所有自动检索通道被封（ddg 按 IP 挑战、Bing 拆词、Harnyx 欠费）。
+    唯一稳定且零成本的证据来源是"真实浏览器里搜到的 Bing 结果页"。做法是把
+    pipeline 要发的 query 先导出，由助手在浏览器里逐条搜、把 (url,title,snippet)
+    写进 data/ops/search_cache/<sha1>.json，再把本后端放在链首。
+    """
+    import json
+    import os
+    from pathlib import Path
+
+    path = Path(_cache_dir()) / f"{_cache_key(query)}.json"
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = raw.get("sources") if isinstance(raw, dict) else raw
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url.startswith("http") or url in seen:
+            continue
+        seen.add(url)
+        out.append(SourceItem(url=url, title=_clean_text(str(row.get("title") or "")),
+                              snippet=_clean_text(str(row.get("snippet") or ""))))
+    return out
+
+
+def _dump_query(query: str, claim: str | None) -> None:
+    """把本应发出去的 query 追加到 SEARCH_QUERY_DUMP（人工检索清单）。"""
+    import json
+    import os
+    import time
+
+    path = os.getenv("SEARCH_QUERY_DUMP")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"query": query, "claim": (claim or "")[:200],
+                                 "key": _cache_key(query),
+                                 "ts": time.time()}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
                        claim: str | None = None) -> list[SourceItem]:
     """按 SEARCH_BACKENDS（默认 bingnews,ddg）依次检索，返回首个非空来源列表。
@@ -1035,6 +1107,12 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
     if not query:
         WEB_SEARCH_STATUS["last"] = "empty_query"
         return []
+    # 人工检索清单模式：只把这些 query 记下来、不联网、不返回来源（整轮 $0）。
+    if os.getenv("SEARCH_QUERY_DUMP"):
+        _dump_query(query, claim)
+        if os.getenv("SEARCH_DUMP_ONLY", "1").strip().lower() in ("1", "true", "yes"):
+            WEB_SEARCH_STATUS.update(last="dump_only", backend="dump", attempts="dump_only")
+            return []
     # 必须在下面把 web_fetch 补成真实 requests 抓取器**之前**取样：调用方注入
     # stub 才代表"测试隔离"，本函数内部的默认抓取器不算。
     isolated = web_fetch is not None
@@ -1060,9 +1138,18 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
         b.strip().lower()
         for b in os.getenv("SEARCH_BACKENDS", "bingnews,ddg").split(",")
         if b.strip().lower() in _BACKEND_FETCH or b.strip().lower() in _ENGINE_BACKENDS
+        or b.strip().lower() == _CACHE_BACKEND
     ] or ["bingnews", "ddg"]
     attempts: list[str] = []
     for name in backends:
+        if name == _CACHE_BACKEND:
+            items = cache_sources(query)
+            attempts.append(f"cache:{len(items)}")
+            WEB_SEARCH_STATUS.update(last="ok" if items else "cache:miss",
+                                     backend=name, attempts="; ".join(attempts))
+            if items:
+                return items
+            continue
         if name in _ENGINE_BACKENDS:
             # 测试隔离约定：调用方注入 web_fetch 表示"不要碰真实网络"。任务式引擎
             # 只能走网络（urllib），所以此时一律跳过——否则某个先加载 .env 的用例
