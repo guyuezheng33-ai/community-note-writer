@@ -61,6 +61,7 @@ from ops import (
     post_filters,
     quota,
     rolling_window,
+    search_health,
     submit_guard,
     telemetry,
 )
@@ -527,6 +528,31 @@ def _claim_substance(p: PostWithContext) -> bool:
                                    or re.search(r"\b(19|20)\d{2}\b", body)):
         return True
     return False
+
+
+def _search_dead_abort_after() -> int:
+    """连续多少次"证据不足"就判定检索断线并收轮（SEARCH_DEAD_ABORT_AFTER，默认 8；0=关闭）。"""
+    try:
+        return max(0, int(os.getenv("SEARCH_DEAD_ABORT_AFTER", "8").strip()))
+    except ValueError:
+        return 8
+
+
+def _search_dead_streak(outcomes: list[tuple[str, object]]) -> int:
+    """从尾部往前数：连续多少条是"证据不足"（任何 NOT ENOUGH EVIDENCE 变体）。
+
+    2026-12-23 实测动因：ddg 被 202 拦住的那几个小时，一轮会连撞 20+ 次
+    NOT ENOUGH EVIDENCE（每次都要检索 + 起草），产出 0，token 全烧掉。
+    这里的判据只看拒答措辞，不改任何 gate；一旦连续断线就提前收轮，
+    剩余帖保持未处理（不写 attempted），等检索恢复后还能原样再用。
+    """
+    streak = 0
+    for status, reason in reversed(outcomes):
+        if status == "skip" and str(reason).startswith("NOT ENOUGH EVIDENCE"):
+            streak += 1
+        else:
+            break
+    return streak
 
 
 def _claim_checkability(p: PostWithContext) -> int:
@@ -1573,6 +1599,20 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     per_run_cap = _notes_per_run_cap()
     ctx["run_cap"] = per_run_cap
     ctx["run_submitted"] = 0
+    # 2026-12-23 轮前检索体检：三个网页通道全挂时整轮跳过，一次 LLM 都不调。
+    # 实测依据见 ops/search_health.py 顶部注释；开关 RETRIEVAL_PREFLIGHT 可关。
+    if posts and _env_flag("RETRIEVAL_PREFLIGHT", True) and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            ok, detail = search_health.retrieval_ok()
+            print("  search preflight: " + ", ".join(f"{k}={v}" for k, v in detail.items()))
+            _log(ctx, "run", "-", decision="search_preflight", ok=ok, **detail)
+            if not ok:
+                print("  Search channels all unavailable; skipping this round with 0 LLM calls "
+                      f"({len(posts)} posts left untouched, no attempted marks).")
+                ctx["halt_reason"] = "search_preflight_failed"
+                posts = []
+        except Exception as exc:  # noqa: BLE001 - 体检自身失败不得中断跑批
+            print(f"  [warn] search preflight skipped ({type(exc).__name__})")
     for i in range(0, len(posts), step):
         # 本轮提交数封顶（见 _notes_per_run_cap）：dry-run 不计，只统计真实提交。
         if per_run_cap:
@@ -1612,6 +1652,18 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
                     msg = f"{type(exc).__name__}: {exc}"
                     print(f"  [error] worker crashed on {p.post.post_id}: {msg}")
                     outcomes.append(("error", msg))
+        # 2026-12-23 检索断线熔断（见 _search_dead_streak 注释）。
+        dead_after = _search_dead_abort_after()
+        if dead_after:
+            streak = _search_dead_streak(outcomes)
+            if streak >= dead_after:
+                left = len(posts) - (i + step)
+                print(f"Search-outage circuit breaker: {streak} consecutive NOT ENOUGH EVIDENCE; "
+                      f"stopping with {max(0, left)} posts unprocessed (no attempted marks).")
+                _log(ctx, "run", "-", decision="search_dead_abort", streak=streak,
+                     skipped=max(0, left))
+                ctx["halt_reason"] = f"search_dead_abort (streak={streak})"
+                break
 
     # 2026-12-16 质量储备轮末结算：落后于 AoE 节奏线时按 claim 从高到低补交，
     # 其余标记 attempted（不重复起草）。dry-run 不会产生储备。

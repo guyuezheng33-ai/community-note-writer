@@ -1,0 +1,75 @@
+"""检索断线的两道闸：轮前体检（search_health）+ 连撞熔断（_search_dead_streak）。"""
+import os
+import sys
+from pathlib import Path
+from unittest import TestCase, mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from main import _search_dead_abort_after, _search_dead_streak  # noqa: E402
+from ops import search_health  # noqa: E402
+
+CHALLENGE_PAGE = "<html>anomaly detected challenge</html>"
+OK_PAGE = '<a class="result__a" href="https://example.com/x">x</a>' * 3
+
+
+class TestDdgAlive(TestCase):
+    def test_challenge_page_is_dead(self):
+        ok, msg = search_health.ddg_alive(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
+        self.assertFalse(ok)
+        self.assertEqual(msg, "challenge")
+
+    def test_result_page_is_alive(self):
+        ok, msg = search_health.ddg_alive(fetch=lambda u, p, h, t: OK_PAGE)
+        self.assertTrue(ok)
+        self.assertTrue(msg.startswith("ok:"))
+
+    def test_network_error_is_dead(self):
+        def boom(u, p, h, t):
+            raise RuntimeError("tls reset")
+
+        ok, msg = search_health.ddg_alive(fetch=boom)
+        self.assertFalse(ok)
+        self.assertIn("error", msg)
+
+    def test_empty_page_is_dead(self):
+        ok, msg = search_health.ddg_alive(fetch=lambda u, p, h, t: "<html></html>")
+        self.assertFalse(ok)
+        self.assertEqual(msg, "no_results")
+
+
+class TestRetrievalOk(TestCase):
+    def test_dead_when_ddg_challenges_and_harnyx_offline(self):
+        with mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_key")):
+            ok, detail = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
+        self.assertFalse(ok)
+        self.assertEqual(detail["ddg"], "challenge")
+        self.assertEqual(detail["harnyx"], "no_key")
+
+    def test_alive_when_harnyx_ready_even_if_ddg_dead(self):
+        with mock.patch.object(search_health, "harnyx_alive", return_value=(True, "ok")):
+            ok, _ = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
+        self.assertTrue(ok)
+
+
+class TestSearchDeadStreak(TestCase):
+    def test_counts_consecutive_evidence_refusals(self):
+        outs = [("submitted", "-"), ("skip", "NOT ENOUGH EVIDENCE (precheck strength=0<1)"),
+                ("skip", "NOT ENOUGH EVIDENCE"), ("skip", "NOT ENOUGH EVIDENCE")]
+        self.assertEqual(_search_dead_streak(outs), 3)
+
+    def test_resets_after_any_other_outcome(self):
+        outs = [("skip", "NOT ENOUGH EVIDENCE"), ("gated", "non-citable"),
+                ("skip", "NOT ENOUGH EVIDENCE"), ("skip", "NOT ENOUGH EVIDENCE")]
+        self.assertEqual(_search_dead_streak(outs), 2)
+
+    def test_not_triggered_below_threshold(self):
+        outs = [("skip", "NOT ENOUGH EVIDENCE")] * 2
+        with mock.patch.dict(os.environ, {"SEARCH_DEAD_ABORT_AFTER": "8"}):
+            self.assertEqual(_search_dead_abort_after(), 8)
+        self.assertLess(_search_dead_streak(outs), 8)
+
+    def test_threshold_env_zero_disables(self):
+        with mock.patch.dict(os.environ, {"SEARCH_DEAD_ABORT_AFTER": "0"}):
+            self.assertEqual(_search_dead_abort_after(), 0)
