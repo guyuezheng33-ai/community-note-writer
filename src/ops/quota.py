@@ -38,6 +38,11 @@ class QuotaState:
     # small eligible pool is not exhausted by re-ranking the same hard posts.
     # Separate from ``seen`` (submitted-only) to preserve idempotency semantics.
     attempted: list[str] = field(default_factory=list)
+    # 2026-12-23：attempted 的过期时间戳（post_id -> ISO UTC）。旧设计"拒答即永久
+    # 拉黑"，于是同一时段只有一个 400 帖池时，几轮之后好帖全被烧掉（实测 11:00
+    # 那轮 400 帖只剩 2 条可用候选）。改为带 TTL 的软黑名单：默认 12 小时后重新
+    # 参评，让"当时证据没召回到"的帖在检索通道变化后还有第二次机会。
+    attempted_at: dict[str, str] = field(default_factory=dict)
     # --- 2026-12-05 配额退让（改造三），全部按 UTC 日分桶 ---
     # 服务端拒绝后当日动态上限：min(effective_cap, day_caps[day])。本地 cap 看不到
     # 服务端真实额度，只能在被拒后收紧，绝不放大。
@@ -55,6 +60,7 @@ class QuotaState:
         # ``reserved`` is in-flight state, deliberately NOT persisted: a crash
         # must not leave a post permanently blocked by a stale reservation.
         return {"days": self.days, "seen": self.seen, "attempted": self.attempted,
+                "attempted_at": self.attempted_at,
                 "day_caps": self.day_caps, "rejections": self.rejections,
                 "reject_streak": self.reject_streak, "halts": self.halts,
                 "test_days": self.test_days}
@@ -65,6 +71,7 @@ class QuotaState:
             days={str(k): list(v) for k, v in (raw.get("days") or {}).items()},
             seen=list(raw.get("seen") or []),
             attempted=list(raw.get("attempted") or []),
+            attempted_at={str(k): str(v) for k, v in (raw.get("attempted_at") or {}).items()},
             day_caps={str(k): int(v) for k, v in (raw.get("day_caps") or {}).items()},
             rejections={str(k): list(v) for k, v in (raw.get("rejections") or {}).items()},
             reject_streak={str(k): int(v) for k, v in (raw.get("reject_streak") or {}).items()},
@@ -149,15 +156,58 @@ def live_daily_count(state: QuotaState, day: str) -> int:
     return max(0, len(state.days.get(day, [])) - len(state.test_days.get(day, [])))
 
 
+def attempted_ttl_hours() -> float:
+    """attempted 软黑名单有效期（小时）；<=0 表示永久（旧行为）。"""
+    raw = os.getenv("ATTEMPTED_TTL_HOURS", "12").strip()
+    if not raw:
+        return 12.0
+    try:
+        return float(raw)
+    except ValueError:
+        return 12.0
+
+
+def attempted_active(state: QuotaState, now: datetime | None = None,
+                     ttl_hours: float | None = None) -> set[str]:
+    """仍在有效期内的 attempted 帖 id 集合（用于 feed 屏蔽）。
+
+    没有时间戳的历史条目按"已过期"处理：它们正是旧设计永久拉黑的那些帖，
+    现在是让它们重新参评的机会。
+    """
+    ttl = attempted_ttl_hours() if ttl_hours is None else ttl_hours
+    if ttl <= 0:
+        return set(state.attempted)
+    moment = now or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    active: set[str] = set()
+    for post_id, stamp in state.attempted_at.items():
+        try:
+            then = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=UTC)
+        if (moment - then).total_seconds() < ttl * 3600:
+            active.add(post_id)
+    return active
+
+
 def mark_attempted(state: QuotaState, post_id: str) -> bool:
     """Record a refused/gated post so future feeds do not re-rank it.
 
     Returns True if newly added. Never touches ``seen``: a refused post is NOT
     a submitted post, and the one-note-per-post idempotency rule stays intact.
+    同时记时间戳，供 ``attempted_active`` 做过期判定。
     """
-    if not post_id or post_id in state.seen or post_id in state.attempted:
+    if not post_id or post_id in state.seen:
+        return False
+    if post_id in state.attempted:
+        # 已过期后重新参评又被拒：刷新时间戳即可，避免再被立即选中。
+        state.attempted_at[post_id] = datetime.now(UTC).isoformat()
         return False
     state.attempted.append(post_id)
+    state.attempted_at[post_id] = datetime.now(UTC).isoformat()
     return True
 
 

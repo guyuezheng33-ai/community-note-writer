@@ -1325,7 +1325,10 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
 
     learned = sync_seen_from_api(state, test_mode=test_mode) if sync_seen else 0
     before = len(posts)
-    blocked_ids = set(state.seen) | set(state.attempted)
+    # 2026-12-23：attempted 改软黑名单（默认 12 小时）。永久拉黑会让一个 400 帖的
+    # 池子在几轮拒答后被烧空（实测 11:00 那轮只剩 2 条候选），而检索通道刚改过，
+    # 旧帖本来就该有第二次机会。
+    blocked_ids = set(state.seen) | quota.attempted_active(state)
     posts = [p for p in posts if p.post.post_id not in blocked_ids]
     print(f"Seen sync: +{learned} ids from API; skipped {before - len(posts)} "
           "already-written/attempted posts")
