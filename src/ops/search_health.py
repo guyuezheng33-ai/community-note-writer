@@ -204,7 +204,7 @@ def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
     q = query or "Wikipedia"
     detail: dict[str, str] = {}
     ok_any = False
-    for name in ("wikifacts", "wikimedia", "ddgia"):
+    for name in ("tavily", "wikifacts", "wikimedia", "ddgia"):
         try:
             page = research._BACKEND_FETCH[name](q, fetch or _requests_fetch, 15)
             health = research._BACKEND_HEALTH[name](page)
@@ -270,7 +270,16 @@ def retrieval_ok(fetch=None) -> tuple[bool, dict]:
         struct_ok, struct_detail = structured_alive(fetch=fetch)
     else:
         struct_ok, struct_detail = False, {"wikimedia": "skipped", "ddgia": "skipped"}
-    strong = ddg_ok or harnyx_ok or wiki_ok
+    # 2026-12-24：Tavily keyless 实测可用（200 + 带正文的排序结果，无需账号/付费），
+    # 它一活就等于"有真正的网页检索"，直接算强通道。
+    tavily_ok = False
+    if "tavily" in backends:
+        try:
+            page = _r._BACKEND_FETCH["tavily"]("Iran Makran converted tanker", fetch or _requests_fetch, 20)
+            tavily_ok = _r._BACKEND_HEALTH["tavily"](page) == "ok"
+        except Exception:
+            tavily_ok = False
+    strong = ddg_ok or harnyx_ok or wiki_ok or tavily_ok
     detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, "wiki": wiki_msg, **struct_detail,
               "backends": ",".join(backends),
               "strong": str(strong)}

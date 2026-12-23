@@ -1067,6 +1067,301 @@ def _fetch_wikifacts(q: str, wf, t: int) -> str:
 
 _BACKEND_FETCH["wikifacts"] = _fetch_wikifacts
 _BACKEND_PARSE["wikifacts"] = parse_wikimedia_sources
+
+# ── Tavily keyless（2026-12-24 实测可用，且**无需账号、无需付费**）────────────
+# 2026-12-24 01:2x 实测：POST https://api.tavily.com/search + 头
+# `X-Tavily-Access-Mode: keyless` → 200，返回带正文摘要的排序结果
+# （对"伊朗把油轮改成航母"的帖返回"Satellite image shows Iran's largest naval
+#  vessel, a tanker-turned-base ship…"，score 0.82，content 1355 字）。
+# 官方文档（docs.tavily.com/documentation/keyless）：/search 与 /extract 支持
+# keyless、免费、限流；响应 schema 与带 key 完全一致。这解决了 12-23 全天
+# "8 个免费搜索通道全废、只能靠 wiki 实体页"的死局。
+_TAVILY_URL = "https://api.tavily.com/search"
+# keyless 是"按 IP、10 分钟窗口"的硬限流（实测 429 带 `Retry-After: 600`）。
+# 攒到额度用光就整轮 0 产出，所以这里做两道节流：成功的请求之后强制最小间隔，
+# 撞 429 就按服务端给的 Retry-After 记一个全局冷却窗口（期间直接返回空，不再打网络）。
+_TAVILY_GATE: dict[str, float] = {"next_ok": 0.0}
+_TAVILY_LONG_COOLDOWN = 180.0
+
+
+def _tavily_min_interval() -> float:
+    try:
+        return max(0.0, float(os.getenv("TAVILY_MIN_INTERVAL_SEC", "30")))
+    except ValueError:
+        return 30.0
+
+
+def _fetch_tavily(q: str, wf, t: int) -> str:
+    """POST 到 Tavily keyless，返回与其官方 schema 同形的 JSON 字符串。"""
+    import time as _time
+    import requests
+    from note_writer.httpfetch import _ca_bundle as _cab
+    body = {"query": q, "max_results": 5, "search_depth": "basic",
+            "include_answer": False, "include_raw_content": False}
+
+    now = _time.monotonic()
+    wait = _TAVILY_GATE["next_ok"] - now
+    if wait > 0:
+        if wait > _TAVILY_LONG_COOLDOWN:
+            # 冷却太长（429 给的 600s），本轮不等：直接当"本通道此刻无结果"，
+            # 让上层熔断计数去决定要不要收轮；下一轮（30 min 后）自然恢复。
+            import sys as _sys
+            print(f"[tavily] cooling down {int(wait)}s, skip", file=_sys.stderr)
+            return ""
+        _time.sleep(wait)
+
+    # 有付费/免费 key 时走 Bearer（1000 credits/月免费档即可，schema 完全一致），
+    # 没 key 才退回 keyless。keyless 实测按 IP 10 分钟窗口限流（429+Retry-After 600），
+    # 批量跑不动；key 一填就自动切到配额模式，不需要改任何其他代码。
+    api_key = (os.getenv("TAVILY_API_KEY") or "").strip()
+    hdr = {"Content-Type": "application/json"}
+    if api_key:
+        hdr["Authorization"] = f"Bearer {api_key}"
+    else:
+        hdr["X-Tavily-Access-Mode"] = "keyless"
+    try:
+        r = requests.post(
+            _TAVILY_URL, json=body, timeout=min(30, max(10, t)),
+            headers=hdr,
+            verify=_cab(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        # 2026-12-24 教训：这行以前是"裸 except 直接 return ''"，结果 `_ca_bundle`
+        # 名字写错（未从 httpfetch 导入）→ NameError 被吞 → tavily 永远"无结果"，
+        # 01:28 那轮 12 条候选全是 strength=0 而日志里看不出任何原因。
+        # 现在把异常名打到 stderr，出问题时日志里直接能看见。
+        import sys as _sys
+        print(f"[tavily] fetch failed: {type(exc).__name__}: {exc}", file=_sys.stderr)
+        return ""
+    if r.status_code == 429:
+        import sys as _sys
+        try:
+            ra = float(r.headers.get("Retry-After") or "600")
+        except ValueError:
+            ra = 600.0
+        _TAVILY_GATE["next_ok"] = _time.monotonic() + max(5.0, ra)
+        print(f"[tavily] 429 rate-limited, cooldown {int(ra)}s", file=_sys.stderr)
+        return ""
+    if r.status_code != 200:
+        import sys as _sys
+        print(f"[tavily] HTTP {r.status_code}: {(r.text or '')[:120]}", file=_sys.stderr)
+        return ""
+    _TAVILY_GATE["next_ok"] = _time.monotonic() + _tavily_min_interval()
+    return r.text or ""
+
+
+def tavily_page_health(page: str) -> str:
+    import json as _json
+    try:
+        data = _json.loads(page or "")
+    except ValueError:
+        return "empty_results"
+    results = data.get("results") or []
+    if not results:
+        return "empty_results"
+    if not any((x.get("url") or "").startswith("http") for x in results):
+        return "malformed_response"
+    return "ok"
+
+
+def parse_tavily_sources(page: str) -> list["SourceItem"]:
+    import json as _json
+    try:
+        data = _json.loads(page or "")
+    except ValueError:
+        return []
+    out: list[SourceItem] = []
+    for x in (data.get("results") or []):
+        url = str(x.get("url") or "").strip()
+        if not url.startswith("http"):
+            continue
+        out.append(SourceItem(
+            url=url,
+            title=_clean_text(str(x.get("title") or ""))[:200],
+            snippet=_clean_text(str(x.get("content") or ""))[:_WIKI_EXTRACT_CHARS],
+        ))
+    return out
+
+
+_BACKEND_FETCH["tavily"] = _fetch_tavily
+_BACKEND_PARSE["tavily"] = parse_tavily_sources
+
+# ── 主流媒体 RSS 联合检索（2026-12-24 实测 7/8 可用）───────────────────────
+# Tavily keyless 虽然是真搜索，但按 IP 10 分钟窗口硬限流（429 + Retry-After: 600，
+# 01:44 冷启后第一条就 429），跑批量不可用。于是补一条**完全不依赖搜索引擎**的
+# 证据通道：直接抓几家权威媒体的 RSS，把几百条标题+摘要拉到本地做词面匹配。
+# 01:47 实测：bbc 27 条 / aljazeera 25 / nyt-world 55 / dw 13 / guardian 45 /
+# npr 10 / cnbc 30 全部 200（仅 france24 只回 380 字节壳）。
+# 一次抓取在进程内缓存 10 分钟，12 条候选共用一个快照 → 边际成本≈0。
+_NEWS_FEEDS = {
+    "bbc": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "aljazeera": "https://www.aljazeera.com/xml/rss/all.xml",
+    "nyt-world": "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
+    "dw": "https://rss.dw.com/rdf/rss-en-world",
+    "guardian": "https://www.theguardian.com/world/rss",
+    "npr": "https://feeds.npr.org/1004/rss.xml",
+    "cnbc": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    "bbc-business": "https://feeds.bbci.co.uk/news/business/rss.xml",
+    "bbc-tech": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+    "bbc-top": "https://feeds.bbci.co.uk/news/rss.xml",
+    "lemonde-fr": "https://www.lemonde.fr/rss/une.xml",
+    "elpais-es": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada",
+    "aljazeera-ar": "https://www.aljazeera.net/rss",
+    "scmp": "https://www.scmp.com/rss/91/feed",
+}
+_NEWS_CACHE: dict[str, object] = {"at": 0.0, "items": []}
+_NEWS_TTL_SEC = 600.0
+_NEWS_MAX_ITEMS = 6
+
+
+def _rss_items(xml: str, host: str) -> list[dict]:
+    """最小 RSS/Atom 解析：标题、链接、摘要。不引第三方依赖。"""
+    import re as _re
+    out = []
+    for chunk in _re.split(r"<item[ >]|<entry[ >]", xml or "")[1:]:
+        def grab(tag: str) -> str:
+            m = _re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", chunk, _re.S)
+            if not m:
+                return ""
+            v = m.group(1)
+            v = _re.sub(r"<[^>]+>", " ", v)
+            v = (v.replace("<![CDATA[", "").replace("]]>", "")
+                 .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                 .replace("&quot;", '"').replace("&#39;", "'").replace("&nbsp;", " "))
+            return _re.sub(r"\s+", " ", v).strip()
+        title = grab("title")
+        link = ""
+        m = _re.search(r"<link[^>]*href=\"([^\"]+)\"", chunk)
+        if m:
+            link = m.group(1)
+        else:
+            m = _re.search(r"<link>(.*?)</link>", chunk, _re.S)
+            link = (m.group(1).strip() if m else "")
+        if not title or not link.startswith("http"):
+            continue
+        out.append({"title": title[:220],
+                    "url": link.split("?")[0][:300],
+                    "summary": (grab("description") or grab("summary"))[:_WIKI_EXTRACT_CHARS],
+                    "host": host})
+    return out
+
+
+def _news_snapshot(wf=None) -> list[dict]:
+    """抓一次全部 RSS 并缓存 10 分钟。
+
+    2026-12-24：必须复用上层注入的 `wf`（测试里是桩函数），否则
+    `test_hermetic_web_fetch_does_not_call_real_providers` 会因为本后端
+    私自发出真实网络请求而变红——这正是刚才全量跑唯一一条红的成因。
+    桩函数路径下不写缓存，避免把测试结果污染进真实快照。
+    """
+    import time as _time
+    now = _time.monotonic()
+    if wf is None and _NEWS_CACHE["items"] \
+            and now - float(_NEWS_CACHE["at"]) < _NEWS_TTL_SEC:
+        return _NEWS_CACHE["items"]  # type: ignore[return-value]
+    items: list[dict] = []
+    for name, url in _NEWS_FEEDS.items():
+        try:
+            if wf is not None:
+                xml = wf(url, {}, {}, 18) or ""
+            else:
+                from note_writer.httpfetch import fetch_text
+                xml = fetch_text(url, timeout=18) or ""
+        except Exception:
+            continue
+        items.extend(_rss_items(xml, name))
+    if wf is None:
+        _NEWS_CACHE["at"] = now
+        _NEWS_CACHE["items"] = items
+    return items
+
+
+_ENTITY_STOP = {"the", "this", "that", "these", "those", "breaking", "exclusive",
+                "update", "new", "why", "how", "what", "who", "when", "where",
+                "report", "reports", "analysis", "opinion", "latest", "today",
+                "is", "are", "was", "were", "not", "but", "and", "for", "with",
+                "from", "after", "before", "says", "said", "could", "would",
+                "should", "will", "may", "can", "just", "only", "also", "more"}
+_STOP = {"the", "and", "for", "with", "that", "this", "from", "have", "has", "was",
+         "were", "been", "will", "would", "said", "says", "after", "into", "about",
+         "they", "their", "them", "not", "but", "you", "your", "are", "his", "her",
+         "its", "our", "can", "could", "more", "than", "then", "also", "just", "over"}
+
+
+def _news_tokens(s: str) -> set[str]:
+    raw = re.findall(r"[A-Za-z][A-Za-z'-]{2,}", _fold_latin(s or "").lower())
+    return {t for t in raw if t not in _STOP}
+
+
+def _fetch_newsrss(q: str, wf, t: int) -> str:
+    """把 query 的词面在 RSS 快照里做匹配，返回 {"results":[...]}（与 tavily 同形）。"""
+    import json as _json
+    qt = _news_tokens(q)
+    if not qt:
+        return ""
+    snap = _news_snapshot(wf)
+    # 2026-12-24：初始版用"重叠≥2"硬阈值，实测 177 条快照里对
+    # 「Venezuela oil tanker seizure」全部 0 命中——因为世界新闻当天没这条，
+    # 只有 oil 这种泛词重叠。改成 IDF 加权：稀有词（在快照里少见）命中算 3 分，
+    # 常见词命中算 1 分，≥3 分才收，既避免"oil/news/trump"泛词噪声，
+    # 又不会因为"当天只有一条外围报道"就整条漏掉。
+    df = {}
+    doc_toks = []
+    for it in snap:
+        tk = _news_tokens(it["title"] + " " + it.get("summary", ""))
+        doc_toks.append(tk)
+        for w in tk:
+            df[w] = df.get(w, 0) + 1
+    n_docs = max(1, len(snap))
+    scored = []
+    for it, tk in zip(snap, doc_toks):
+        hit = qt & tk
+        if not hit:
+            continue
+        rare = [w for w in hit if len(w) >= 4 and df.get(w, 0) <= max(2, int(0.02 * n_docs))]
+        # 双词邻接（bigram）检查：单看稀有词会漏抓噪声，例如
+        # query「Trump tariffs Supreme Court ruling」命中的却是
+        # 「Beijing court rules AI lay-off unlawful」（court/ruling 都是行政词）。
+        # 要求 query 里至少有一个**连续两词**在原文档里也连续出现，
+        # 才能真正锁住实体短语（"supreme court" / "oil tanker"）。
+        # 实体词大小写匹配：query 里首字母大写的专名（Trump / Venezuela / Makran），
+        # 必须在原文里也以大写形式出现。新闻正文里专名基本都保留大写，
+        # 而 "court ruling" 这种行政搭配是普通名词，小写出现 → 直接被这条挡掉。
+        ents = {w for w in re.findall(r"\b[A-Z][A-Za-z'-]{2,}\b", q or "")
+                if w.lower() not in _ENTITY_STOP}
+        doc_raw = it["title"] + " " + it.get("summary", "")
+        has_entity = any(re.search(rf"\b{re.escape(w)}\b", doc_raw) for w in ents)
+        score = 3.0 * len(rare) + 1.0 * (len(hit) - len(rare))
+        # 精度优先：命中的稀有词必须≥2（或 1 个稀有词 + 至少 3 个普通词），
+        # 否则会出现「Trump tariffs Supreme Court」被一条
+        # 「Beijing court rules AI lay-off unlawful」命中（court 是稀有词）这种噪声。
+        # 噪声证据会写出错误 note → 直接伤 HR（领奖硬门槛），比 0 产出更亏。
+        if has_entity and (len(rare) >= 2 or (len(rare) >= 1 and len(hit) >= 4)):
+            scored.append((score, it))
+    scored.sort(key=lambda x: -x[0])
+    # content 故意留空：RSS 摘要只有几十字，模型看它必然判"证据不足"。
+    # 留空后 research_urls 的 page_excerpt 分支（只补 rank<=1 的权威/核查站、
+    # 命中词邻域取 220 字）会去抓正文，BBC/NYT/Guardian 这类域名都在补抓名单里。
+    results = [{"title": it["title"], "url": it["url"], "content": ""}
+               for _h, it in scored[:_NEWS_MAX_ITEMS]]
+    return _json.dumps({"results": results})
+
+
+def newsrss_page_health(page: str) -> str:
+    import json as _json
+    try:
+        data = _json.loads(page or "")
+    except ValueError:
+        # 空 query 词或整份快照没抓到内容时返回空串：属于"本通道此刻无结果"，
+        # 但快照本身若是空的就该算通道故障，因此这里再判一次快照。
+        return "ok" if _NEWS_CACHE["items"] else "empty_results"
+    return "ok" if (data.get("results") or _NEWS_CACHE["items"]) else "empty_results"
+
+
+_BACKEND_FETCH["newsrss"] = _fetch_newsrss
+_BACKEND_PARSE["newsrss"] = parse_tavily_sources  # 同 {results:[{title,url,content}]}
+
+
 _BACKEND_HEALTH = {
     "bingnews": bingnews_page_health,
     "bing": bing_page_health,
@@ -1077,6 +1372,8 @@ _BACKEND_HEALTH = {
 
 
 _BACKEND_HEALTH["wikifacts"] = wikimedia_page_health
+_BACKEND_HEALTH["tavily"] = tavily_page_health
+_BACKEND_HEALTH["newsrss"] = newsrss_page_health
 
 _BACKEND_FAILS: dict[str, int] = {}
 _DOWN_AFTER = 2

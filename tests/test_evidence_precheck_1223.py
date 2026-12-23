@@ -36,9 +36,26 @@ def _fake_research(sources):
 
 
 class EvidencePrecheckTest(unittest.TestCase):
+    def test_kind_floor_blocks_even_with_meeting_strength(self):
+        """种类底线：strength 够但 factcheck/authoritative 全 0 时仍不付 LLM。"""
+        strong = R.SourceItem(
+            url="https://www.federalreserve.gov/x",
+            title="4.2 billion dollars facility announced",
+            snippet="",
+        )
+        fake = _fake_research([strong])
+        fake.factcheck_hits, fake.authoritative_hits = 0, 0
+        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "2",
+                                          "EVIDENCE_KIND_FLOOR": "1"}), \
+             mock.patch.object(R, "research_urls", return_value=fake), \
+             mock.patch.object(W, "get_grok_search_json_response",
+                               side_effect=AssertionError("LLM must not be called")):
+            res = W.research_post_and_write_note(_post())
+        self.assertIn("precheck kind floor", res.refusal or "")
+
     def test_weak_sources_refuse_without_calling_llm(self):
         weak = R.SourceItem(url="https://example.com/x", title="unrelated page", snippet="")
-        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "2"}), \
+        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "2", "EVIDENCE_KIND_FLOOR": "0"}), \
              mock.patch.object(R, "research_urls", return_value=_fake_research([weak])), \
              mock.patch.object(W, "get_grok_search_json_response",
                                side_effect=AssertionError("LLM must not be called")):
@@ -52,7 +69,7 @@ class EvidencePrecheckTest(unittest.TestCase):
             title="4.2 billion dollars facility announced",
             snippet="",
         )
-        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "2"}), \
+        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "2", "EVIDENCE_KIND_FLOOR": "0"}), \
              mock.patch.object(R, "research_urls", return_value=_fake_research([strong])), \
              mock.patch.object(W, "get_grok_search_json_response",
                                return_value={"decision": W.NOT_ENOUGH_EVIDENCE}):
@@ -61,7 +78,7 @@ class EvidencePrecheckTest(unittest.TestCase):
 
     def test_precheck_can_be_disabled(self):
         weak = R.SourceItem(url="https://example.com/x", title="unrelated", snippet="")
-        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "0"}), \
+        with mock.patch.dict(os.environ, {"EVIDENCE_PRECHECK_MIN": "0", "EVIDENCE_KIND_FLOOR": "0"}), \
              mock.patch.object(R, "research_urls", return_value=_fake_research([weak])), \
              mock.patch.object(W, "get_grok_search_json_response",
                                return_value={"decision": W.NO_NOTE_NEEDED}):

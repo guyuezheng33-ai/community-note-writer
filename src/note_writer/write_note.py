@@ -634,7 +634,10 @@ def research_post_and_write_note(post_with_context: PostWithContext, candidate_i
         # 代码默认关（"0"），现网用 .env 打开：判定类默认值不进代码，避免把已有单测
         # 夹具（ResearchResult 只带 urls）全部变成"没到 LLM"。
         kind_floor = os.getenv("EVIDENCE_KIND_FLOOR", "0").strip()
-        if kind_floor not in ("0", "false", "off", "") \
+        # 预检整体关掉（EVIDENCE_PRECHECK_MIN<=0）时，种类底线必须一起失效，
+        # 否则"关预检"只是关了一半：12-24 全量测试里 test_precheck_can_be_disabled
+        # 就是这么报的（期望 NO NOTE NEEDED，实际撞 kind floor）。
+        if floor > 0 and kind_floor not in ("0", "false", "off", "") \
                 and not (research_result.factcheck_hits or research_result.authoritative_hits):
             return NoteResult(
                 post=post_with_context,
