@@ -11,7 +11,10 @@ from main import _search_dead_abort_after, _search_dead_streak  # noqa: E402
 from ops import search_health  # noqa: E402
 
 CHALLENGE_PAGE = "<html>anomaly detected challenge</html>"
-OK_PAGE = '<a class="result__a" href="https://example.com/x">x</a>' * 3
+# 真实结果页至少给 3 条**不同**来源：判活要求后端解析器能出 ≥3 条（同域多条会被去重）。
+OK_PAGE = "".join(
+    f'<a class="result__a" href="https://example.com/x{i}">t{i}</a>' for i in range(1, 4)
+)
 
 
 class TestDdgAlive(TestCase):

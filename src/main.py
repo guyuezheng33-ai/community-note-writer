@@ -550,6 +550,28 @@ def _search_dead_abort_after() -> int:
         return 8
 
 
+def _cache_only_backends() -> bool:
+    """SEARCH_BACKENDS 只有 cache 一个后端时为 True（离线证据桥模式）。"""
+    names = [b.strip().lower() for b in os.getenv("SEARCH_BACKENDS", "").split(",") if b.strip()]
+    return bool(names) and all(n == "cache" for n in names)
+
+
+def _cache_primary_mode() -> bool:
+    """以人工缓存为主、且 Harnyx 余额尚未确认时为 True —— 覆盖率闸生效的条件。
+
+    为什么要一个显式开关：Harnyx 的 `no_credits` 60 分钟后会自动放宽成
+    "trial"（等充值到账自愈），所以不能拿 harnyx_alive() 当"有钱了"的证据；
+    否则每逢 TTL 过期就放行一轮必拒的起草。改为 HARNYX_CREDIT_CONFIRMED=1
+    由人/助手在确认余额到账后置位，语义明确、可回滚。
+    """
+    names = [b.strip().lower() for b in os.getenv("SEARCH_BACKENDS", "").split(",") if b.strip()]
+    if "cache" not in names:
+        return False
+    return os.getenv("HARNYX_CREDIT_CONFIRMED", "0").strip().lower() not in ("1", "true", "yes")
+
+
+
+
 def _search_dead_streak(outcomes: list[tuple[str, object]]) -> int:
     """从尾部往前数：连续多少条是"证据不足"（任何 NOT ENOUGH EVIDENCE 变体）。
 
@@ -1542,6 +1564,18 @@ def _main(num_posts, dry_run, concurrency, test_mode, sync_seen, candidates,
     # 细节考据。这里用一次批量 LLM 调用判定，只留可写帖并按其类型优先级排序。
     # 只改处理顺序，不改 gate/阈值/ClaimOpinion 口径；异常一律 fail-open。
     from note_writer import prefilter as _prefilter
+
+    # 2026-12-23 成本闸：纯 cache 后端时，先按真实 query 抽样算覆盖率，0 命中就整轮跳过。
+    # 放在 prefilter 之前——prefilter 本身要花一次 LLM，缓存没覆盖时连它都不该跑。
+    if posts and _cache_primary_mode() and not os.getenv("PYTEST_CURRENT_TEST"):
+        from ops import search_health as _sh
+        hits, checked = _sh.cache_coverage(posts)
+        print(f"Cache coverage: {hits}/{checked} sampled posts have cached sources")
+        _log(ctx, "run", "-", decision="cache_coverage", hits=hits, checked=checked)
+        if hits == 0:
+            print("Cache coverage: 0 -> skipping this round before any LLM call")
+            _log(ctx, "run", "-", decision="cache_coverage_halt")
+            posts = []
 
     if _prefilter.enabled() and posts and not os.getenv("PYTEST_CURRENT_TEST"):
         _before_pf = len(posts)

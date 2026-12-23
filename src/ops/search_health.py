@@ -34,12 +34,23 @@ def _ddg_page(fetch=None) -> str:
 def ddg_alive(fetch=None) -> tuple[bool, str]:
     """ddg 是否还能拿到结果页。
 
-    判定不依赖 HTML 细节：只要页面里出现 result__a 或 od__a 结果链接，就算可用；
-    出现 anomaly / challenge 字样，或结果链接为 0，一律判死。
+    2026-12-23 实测的假阳性：只用"单次请求页面里有没有 result__a"判活，会在
+    "这一次恰好没被挑战"时判 ok，而生产链路随后每一条 query 都吃 challenge /
+    cooldown（ddg 对同一 IP 的容忍度只有 1-2 次请求）。判活必须走**和流水线完全
+    同一条**抓取路径（同样的 URL/参数/header），并用后端自己的解析器确认能出
+    ≥3 条来源，才算可用。
     """
     try:
-        page = _ddg_page(fetch)
+        from note_writer import research
+    except Exception as exc:  # noqa: BLE001
+        return False, f"import_error:{type(exc).__name__}"
+    probe_fetch = fetch or _requests_fetch
+    try:
+        page = research._BACKEND_FETCH["ddg"](_PROBE_QUERY, probe_fetch, 15)
     except Exception as exc:  # noqa: BLE001 - 探活失败按不可用处理
+        msg = str(exc)
+        if "challenge" in msg or "cooldown" in msg:
+            return False, "challenge" if "challenge" in msg else "cooldown"
         return False, f"error:{type(exc).__name__}"
     text = page or ""
     low = text.lower()
@@ -48,7 +59,52 @@ def ddg_alive(fetch=None) -> tuple[bool, str]:
     hits = len(re.findall(r'(?:result__a|od__a)', text))
     if hits == 0:
         return False, "no_results"
-    return True, f"ok:{hits}"
+    try:
+        items = research._BACKEND_PARSE["ddg"](text)
+    except Exception:  # noqa: BLE001
+        items = []
+    if len(items) < 3:
+        # 页面有锚点但解析不出可用来源（被降级成广告/导航页）= 实际不可用。
+        return False, f"weak_parse:{len(items)}"
+    return True, f"ok:{len(items)}"
+
+
+def cache_coverage(posts, limit: int = 15) -> tuple[int, int]:
+    """抽样估算"本轮候选里有多少条已经有缓存来源"。
+
+    只算本地文件、不联网、不调 LLM。缓存非空 ≠ 本轮有覆盖率：缓存 key 是按 query
+    算的，而 query 由帖文内容决定，昨天的缓存大概率对不上今天的 feed。空转实录
+    （2026-12-23 16:16-16:36）：缓存有 6 个 key，但 9 条候选 0 命中，整轮全是
+    NOT ENOUGH EVIDENCE，白花约 $0.03。所以轮前必须按真实 query 算覆盖率。
+    """
+    try:
+        from note_writer import research
+    except Exception:  # noqa: BLE001
+        return 0, 0
+    hits = checked = 0
+    for p in list(posts)[:limit]:
+        post = getattr(p, "post", p)
+        text = (getattr(post, "text", "") or "").strip()
+        if not text:
+            continue
+        req_ctx = " ".join(
+            (s.get("suggestion") or s.get("text") or "")
+            for s in (getattr(p, "note_request_suggestions", None) or [])[:3]
+            if isinstance(s, dict)
+        ).strip()
+        qtext = f"{text} {req_ctx}".strip()
+        cands = []
+        try:
+            cands.append(research.build_web_query(qtext, words=research.build_queries(qtext)))
+            alt = research.build_web_query(text, words=research.build_queries(text))
+            if alt and alt not in cands:
+                cands.append(alt)
+        except Exception:  # noqa: BLE001
+            continue
+        checked += 1
+        if any(q and research.cache_sources(q) for q in cands):
+            hits += 1
+    return hits, checked
 
 
 def _harnyx_last_record() -> dict:
