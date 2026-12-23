@@ -834,16 +834,119 @@ _BINGNEWS_HDR = {
     "Accept": "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
 }
 
+
+# 2026-12-23：网页检索面全线封死（ddg 202 challenge、bing 拆词、bingnews empty、
+# mojeek 403、brave 429、公共 SearXNG 只回落地页、GDELT doc API 任何出口都 429）。
+# 只剩两个**结构化 JSON API**还能真的取到内容，而且零成本：
+#   - 维基百科 MediaWiki search：能回答"实体/事实型"主张（谁是谁、哪一年、什么纪录）；
+#   - DuckDuckGo 即时问答 api.duckduckgo.com：注意它与 html.duckduckgo.com 是两套
+#     服务，后者被挑战页封死，前者 200 可用（Abstract + RelatedTopics 都带直链）。
+# 它们不是新闻源，只在新闻侧全部失守时兜底，绝不排在链首。
+_WIKI_API = "https://en.wikipedia.org/w/api.php"
+_WIKI_API_HDR = {
+    "User-Agent": "note-writer/1.0 (WSDM Cup research; guyuezheng33@gmail.com)",
+    "Accept": "application/json",
+}
+_DDGIA_URL = "https://api.duckduckgo.com/"
+_DDGIA_HDR = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+}
+
+
+def parse_wikimedia_sources(text: str) -> list[SourceItem]:
+    """MediaWiki search JSON → SourceItem。URL 用条目标题拼 canonical 路径。"""
+    import json as _json
+
+    try:
+        data = _json.loads(text or "")
+    except ValueError:
+        return []
+    hits = ((data.get("query") or {}).get("search")) or []
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+    for hit in hits:
+        title = str(hit.get("title") or "").strip()
+        if not title:
+            continue
+        url = "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
+        if url in seen:
+            continue
+        seen.add(url)
+        snippet = _clean_text(re.sub(r"<[^>]+>", "", str(hit.get("snippet") or "")))
+        out.append(SourceItem(url=url, title=title, snippet=snippet))
+    return out
+
+
+def wikimedia_page_health(page: str) -> str:
+    if not page:
+        return "empty_page(challenge)"
+    return "ok" if parse_wikimedia_sources(page) else "empty_results"
+
+
+def parse_ddgia_sources(text: str) -> list[SourceItem]:
+    """DuckDuckGo Instant Answer JSON → SourceItem（Abstract + RelatedTopics）。"""
+    import json as _json
+
+    try:
+        data = _json.loads(text or "")
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    out: list[SourceItem] = []
+    seen: set[str] = set()
+
+    def _add(url: str, title: str, snippet: str) -> None:
+        url = (url or "").strip()
+        if not url.startswith("http") or url in seen:
+            return
+        seen.add(url)
+        out.append(SourceItem(url=url, title=_clean_text(title), snippet=_clean_text(snippet)))
+
+    heading = str(data.get("Heading") or "")
+    _add(str(data.get("AbstractURL") or ""), heading, str(data.get("AbstractText") or ""))
+    for topic in data.get("RelatedTopics") or []:
+        if not isinstance(topic, dict):
+            continue
+        _add(str(topic.get("FirstURL") or ""), str(topic.get("Text") or ""),
+             str(topic.get("Text") or ""))
+        for sub in topic.get("Topics") or []:
+            if isinstance(sub, dict):
+                _add(str(sub.get("FirstURL") or ""), str(sub.get("Text") or ""),
+                     str(sub.get("Text") or ""))
+    return out
+
+
+def ddgia_page_health(page: str) -> str:
+    if not page:
+        return "empty_page(challenge)"
+    return "ok" if parse_ddgia_sources(page) else "empty_results"
+
+
 _BACKEND_FETCH = {
     "bingnews": lambda q, wf, t: wf(_BINGNEWS_URL, {"q": q, "format": "rss"}, _BINGNEWS_HDR, t),
     "bing": lambda q, wf, t: wf(_BING_URL, {"q": q, "setlang": "en"}, _BING_HDR, t),
-    "ddg": lambda q, wf, t: wf(_DDG_URL, {"q": q}, _DDG_HDR, t),
+    "ddg": lambda q, wf, t: wf(_DDG_URL, {"q": q, "kl": "us-en"}, _DDG_HDR, t),
+    "wikimedia": lambda q, wf, t: wf(_WIKI_API, {
+        "action": "query", "list": "search", "srsearch": q, "format": "json",
+        "srlimit": "8", "srprop": "snippet"}, _WIKI_API_HDR, t),
+    "ddgia": lambda q, wf, t: wf(_DDGIA_URL, {
+        "q": q, "format": "json", "no_html": "1", "skip_disambig": "1"}, _DDGIA_HDR, t),
 }
-_BACKEND_PARSE = {"bingnews": parse_bingnews_rss, "bing": parse_bing_sources, "ddg": parse_web_sources}
+_BACKEND_PARSE = {"bingnews": parse_bingnews_rss, "bing": parse_bing_sources,
+                  "ddg": parse_web_sources,
+                  "wikimedia": parse_wikimedia_sources,
+                  "ddgia": parse_ddgia_sources}
 _BACKEND_HEALTH = {
     "bingnews": bingnews_page_health,
     "bing": bing_page_health,
     "ddg": search_page_health,
+    "wikimedia": wikimedia_page_health,
+    "ddgia": ddgia_page_health,
 }
 
 
@@ -937,13 +1040,21 @@ def web_search_sources(query: str, web_fetch=None, timeout: int = 25,
     isolated = web_fetch is not None
     if web_fetch is None:
         try:
-            import requests
-        except ImportError:
-            WEB_SEARCH_STATUS["last"] = "no_requests"
-            return []
+            from .httpfetch import fetch_text as _default_fetch
+        except Exception:  # noqa: BLE001 - 抓取层缺失时退回 requests
+            _default_fetch = None
+        if _default_fetch is not None:
+            def web_fetch(url, params, headers, timeout):
+                return _default_fetch(url, params, headers, timeout)
+        else:
+            try:
+                import requests
+            except ImportError:
+                WEB_SEARCH_STATUS["last"] = "no_requests"
+                return []
 
-        def web_fetch(url, params, headers, timeout):
-            return requests.get(url, params=params, headers=headers, timeout=timeout).text
+            def web_fetch(url, params, headers, timeout):
+                return requests.get(url, params=params, headers=headers, timeout=timeout).text
 
     backends = [
         b.strip().lower()

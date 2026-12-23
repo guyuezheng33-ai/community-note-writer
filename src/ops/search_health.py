@@ -23,11 +23,11 @@ _PROBE_QUERY = "latest news today"
 def _ddg_page(fetch=None) -> str:
     if fetch is not None:
         return fetch(_DDG_URL, {"q": _PROBE_QUERY}, {"User-Agent": _UA}, 15)
-    import requests
+    # 2026-12-23：requests 的 TLS 指纹过不了 ddg 的 Bot 检测（恒 202 challenge），
+    # 抓取层换成 curl_cffi（浏览器指纹）后同出口同查询立刻 200。
+    from note_writer.httpfetch import fetch_text
 
-    r = requests.get(_DDG_URL, params={"q": _PROBE_QUERY},
-                     headers={"User-Agent": _UA}, timeout=15)
-    return r.text
+    return fetch_text(_DDG_URL, {"q": _PROBE_QUERY}, {"User-Agent": _UA}, 15)
 
 
 def ddg_alive(fetch=None) -> tuple[bool, str]:
@@ -130,9 +130,39 @@ def harnyx_alive() -> tuple[bool, str]:
         return False, f"error:{type(exc).__name__}"
 
 
+def _requests_fetch(url, params, headers, timeout):
+    from note_writer.httpfetch import fetch_text
+
+    return fetch_text(url, params, headers, timeout)
+
+
+def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
+    """结构化 API 通道（维基百科 search / DDG 即时问答）是否可用。
+
+    2026-12-23：网页检索面全线封死，这两条是唯一剩下、零成本、真能取到内容的通道。
+    它们只覆盖实体/事实型主张，所以只要有一条能出结果，本轮就值得跑。
+    """
+    from note_writer import research
+
+    q = query or "Wikipedia"
+    detail: dict[str, str] = {}
+    ok_any = False
+    for name in ("wikimedia", "ddgia"):
+        try:
+            page = research._BACKEND_FETCH[name](q, fetch or _requests_fetch, 15)
+            health = research._BACKEND_HEALTH[name](page)
+        except Exception as exc:  # noqa: BLE001
+            health = f"error:{type(exc).__name__}"
+        detail[name] = health
+        if str(health).startswith("ok"):
+            ok_any = True
+    return ok_any, detail
+
+
 def retrieval_ok(fetch=None) -> tuple[bool, dict]:
     """返回 (是否可用, 明细)。任一通道可用即 True。"""
     ddg_ok, ddg_msg = ddg_alive(fetch)
     harnyx_ok, harnyx_msg = harnyx_alive()
-    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg}
-    return (ddg_ok or harnyx_ok), detail
+    struct_ok, struct_detail = structured_alive(fetch=fetch)
+    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, **struct_detail}
+    return (ddg_ok or harnyx_ok or struct_ok), detail
