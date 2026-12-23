@@ -50,13 +50,31 @@ class TestRetrievalOk(TestCase):
     def test_harnyx_with_insufficient_credits_ledger_is_dead(self):
         # 2026-12-23 实测：余额耗尽的任务 5 秒秒失败，30 分钟冷却后又"看起来可用"，
         # 只看 available/cooldown 会让体检误判，所以用账本最后一条错误兜底。
-        with mock.patch.object(search_health, "_harnyx_last_error",
-                               return_value="task failed: insufficient_credits quota exhausted"):
+        import datetime as _dt
+
+        now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch.object(search_health, "_harnyx_last_record",
+                               return_value={"ts": now,
+                                             "error": "task failed: insufficient_credits quota exhausted"}):
             with mock.patch("note_writer.harnyx.available", return_value=True), \
                  mock.patch("note_writer.harnyx.in_cooldown", return_value=False):
                 ok, msg = search_health.harnyx_alive()
         self.assertFalse(ok)
-        self.assertEqual(msg, "no_credits")
+        self.assertTrue(msg.startswith("no_credits"))
+
+    def test_harnyx_no_credits_expires_so_credit_arrival_self_heals(self):
+        # 用户等官方 $100 credit、不自己充值：账本里的 insufficient_credits 不能永久生效，
+        # 过期后必须允许试一次，否则到账了流水线也不会自己恢复。
+        import datetime as _dt
+
+        old = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch.object(search_health, "_harnyx_last_record",
+                               return_value={"ts": old, "error": "task failed: insufficient_credits"}):
+            with mock.patch("note_writer.harnyx.available", return_value=True), \
+                 mock.patch("note_writer.harnyx.in_cooldown", return_value=False):
+                ok, msg = search_health.harnyx_alive()
+        self.assertTrue(ok)
+        self.assertIn("trial", msg)
 
     def test_alive_when_harnyx_ready_even_if_ddg_dead(self):
         with mock.patch.object(search_health, "harnyx_alive", return_value=(True, "ok")):

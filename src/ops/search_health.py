@@ -50,8 +50,8 @@ def ddg_alive(fetch=None) -> tuple[bool, str]:
     return True, f"ok:{hits}"
 
 
-def _harnyx_last_error() -> str:
-    """读 Harnyx 用量账本最后一条记录的错误信息（进程重启后 LAST_ERROR 会丢）。"""
+def _harnyx_last_record() -> dict:
+    """读 Harnyx 用量账本最后一条记录（进程重启后 LAST_ERROR 会丢）。"""
     import json
     from pathlib import Path
 
@@ -64,10 +64,45 @@ def _harnyx_last_error() -> str:
                 if line:
                     last = line
         if not last:
-            return ""
-        return str(json.loads(last).get("error") or "")
+            return {}
+        rec = json.loads(last)
+        return rec if isinstance(rec, dict) else {}
     except (OSError, ValueError):
-        return ""
+        return {}
+
+
+def _harnyx_last_error() -> str:
+    return str(_harnyx_last_record().get("error") or "")
+
+
+def _age_minutes(ts: str) -> float:
+    """账本 ts（ISO8601 UTC）距现在的分钟数；解析失败返回 inf（当作很旧）。"""
+    import datetime as _dt
+
+    try:
+        stamp = _dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return float("inf")
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.timezone.utc)
+    return max(0.0, (now - stamp).total_seconds() / 60.0)
+
+
+def _no_credits_ttl_minutes() -> float:
+    """`insufficient_credits` 判死的有效期（默认 60 分钟）。
+
+    2026-12-23：官方 $100 团队 credit 还没到账，用户明确不自己充值，只能等。
+    但"账本最后一条 insuff​icient_credits"如果永久生效，钱一到账流水线也永远不会
+    自己恢复——必须有人手工改代码。所以给它一个有效期：过期后允许每小时试一次，
+    试失败会在账本里写新记录、有效期自动重置；失败任务不扣费，代价≈几秒。
+    """
+    import os
+
+    try:
+        return max(0.0, float(os.getenv("HARNYX_NO_CREDITS_TTL_MIN", "60").strip() or 60))
+    except ValueError:
+        return 60.0
 
 
 def harnyx_alive() -> tuple[bool, str]:
@@ -81,10 +116,15 @@ def harnyx_alive() -> tuple[bool, str]:
         if harnyx.in_cooldown():
             return False, "cooldown"
         # 2026-12-23：余额耗尽时任务会在 5 秒内秒失败，冷却 30 分钟后又"看起来可用"。
-        # 只看 available/cool­down 会让轮前体检误判成"有可用通道"，白白跑一轮。
-        # 账本最后一条若仍是 insufficient_credits，就直接判死，等充值后再恢复。
-        if "insufficient_credits" in _harnyx_last_error():
-            return False, "no_credits"
+        # 只看 available/cooldown 会让轮前体检误判成"有可用通道"，白白跑一轮。
+        rec = _harnyx_last_record()
+        if "insufficient_credits" in str(rec.get("error") or ""):
+            age = _age_minutes(str(rec.get("ts") or ""))
+            ttl = _no_credits_ttl_minutes()
+            if age < ttl:
+                return False, f"no_credits(age={age:.0f}m<{ttl:.0f}m)"
+            # 过期：允许本轮试一次，等充值到账自动恢复（失败任务不扣费）。
+            return True, f"ok:trial_after_no_credits(age={age:.0f}m)"
         return True, "ok"
     except Exception as exc:  # noqa: BLE001
         return False, f"error:{type(exc).__name__}"
