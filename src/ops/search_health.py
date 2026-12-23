@@ -11,6 +11,7 @@ bingnews 返回 empty_feed、bing 把查询拆成首词返回中文词典页、H
 """
 from __future__ import annotations
 
+import os
 import re
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -160,9 +161,22 @@ def structured_alive(query: str = None, fetch=None) -> tuple[bool, dict]:
 
 
 def retrieval_ok(fetch=None) -> tuple[bool, dict]:
-    """返回 (是否可用, 明细)。任一通道可用即 True。"""
+    """返回 (是否可用, 明细)。
+
+    2026-12-23 实测：只靠结构化通道（维基百科 + DDG 即时问答）跑整轮，12 次尝试
+    0 产出——它们能搜到"实体条目"，但几乎不含帖子在说的那条具体事实，所以预检
+    强度恒为 0，整轮白花 ~$0.04。因此默认只认"强通道"（ddg 网页结果 / Harnyx），
+    结构化通道仅用于明细展示；确实想只跑弱通道时置 ALLOW_STRUCTURED_ONLY=1。
+    """
     ddg_ok, ddg_msg = ddg_alive(fetch)
     harnyx_ok, harnyx_msg = harnyx_alive()
-    struct_ok, struct_detail = structured_alive(fetch=fetch)
-    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, **struct_detail}
-    return (ddg_ok or harnyx_ok or struct_ok), detail
+    allow_weak = os.getenv("ALLOW_STRUCTURED_ONLY", "0").strip().lower() in ("1", "true", "yes")
+    # 弱通道探测只在显式允许时才做：既省一次网络请求，也避免单测误触发真实网络。
+    if allow_weak:
+        struct_ok, struct_detail = structured_alive(fetch=fetch)
+    else:
+        struct_ok, struct_detail = False, {"wikimedia": "skipped", "ddgia": "skipped"}
+    strong = ddg_ok or harnyx_ok
+    detail = {"ddg": ddg_msg, "harnyx": harnyx_msg, **struct_detail,
+              "strong": str(strong)}
+    return (strong or (struct_ok and allow_weak)), detail

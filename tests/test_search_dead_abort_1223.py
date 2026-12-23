@@ -76,6 +76,23 @@ class TestRetrievalOk(TestCase):
         self.assertTrue(ok)
         self.assertIn("trial", msg)
 
+    def test_structured_only_does_not_count_as_retrieval(self):
+        # 2026-12-23 实测：只有维基/DDG-IA 时整轮 12 次尝试 0 产出、白花 $0.04，
+        # 所以默认不认"弱通道"。
+        with mock.patch.object(search_health, "ddg_alive", return_value=(False, "challenge")), \
+             mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_credits")), \
+             mock.patch.object(search_health, "structured_alive",
+                               return_value=(True, {"wikimedia": "ok", "ddgia": "ok"})):
+            ok, detail = search_health.retrieval_ok()
+            self.assertFalse(ok)
+            self.assertEqual(detail["strong"], "False")
+        with mock.patch.dict(os.environ, {"ALLOW_STRUCTURED_ONLY": "1"}):
+            with mock.patch.object(search_health, "ddg_alive", return_value=(False, "challenge")), \
+                 mock.patch.object(search_health, "harnyx_alive", return_value=(False, "no_credits")), \
+                 mock.patch.object(search_health, "structured_alive",
+                                   return_value=(True, {"wikimedia": "ok"})):
+                self.assertTrue(search_health.retrieval_ok()[0])
+
     def test_alive_when_harnyx_ready_even_if_ddg_dead(self):
         with mock.patch.object(search_health, "harnyx_alive", return_value=(True, "ok")):
             ok, _ = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)
