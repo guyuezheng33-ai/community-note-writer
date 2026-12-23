@@ -32,11 +32,14 @@ from ops.quota import (
 
 class GateInvariants(unittest.TestCase):
     def test_count_chars_ignores_urls(self):
-        # URL 不计入字符数（API 规则）；非 URL 文本逐字计入。
-        self.assertEqual(count_chars("x https://example.com"), 1)
-        self.assertEqual(count_chars("x http://a.b/c?d=1"), 1)
+        # 2026-12-23 API 原文：urls count as a single character，所以每条 URL 记 1。
+        self.assertEqual(count_chars("x https://example.com"), 2)
+        self.assertEqual(count_chars("x http://a.b/c?d=1"), 2)
         self.assertEqual(count_chars("a" * 280), 280)
         self.assertEqual(count_chars("a" * 281), 281)
+        # 边界：279 字 + 1 条 URL = 280 通过；280 字 + 1 条 URL = 281 必须被拦。
+        self.assertEqual(count_chars("a" * 279 + " https://example.com"), 280)
+        self.assertEqual(count_chars("a" * 280 + " https://example.com"), 281)
 
     def test_screen_tone_known_values(self):
         # 明确辱骂必须拦截；弱信号只警告、不拦（避免误杀 CRH 机会）。

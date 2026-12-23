@@ -113,8 +113,13 @@ class GateResult:
 
 
 def count_chars(text: str) -> int:
-    """URL 不计入字符数（与 API 规则一致）。"""
-    return len(URL_RE.sub("", text).strip())
+    """URL 按 1 个字符计（与 API 规则一致）。
+
+    2026-12-23 21:0x 实测 API 原文：`Note should contain at least 1 and at most 280
+    characters (urls count as a single character)`。旧实现把 URL 整段删掉算 0 字符，
+    在 280 边界上会多放 1 个 URL 长度的余量，导致"本地 gate 通过、服务端 400"。
+    """
+    return len(URL_RE.sub("", text).strip()) + len(URL_RE.findall(text or ""))
 
 
 def screen_tone(text: str) -> ToneScreen:

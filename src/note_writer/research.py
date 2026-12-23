@@ -474,6 +474,26 @@ def _is_numeric_token(token: str) -> bool:
     return bool(re.match(r"\d", token))
 
 
+def prune_irrelevant(sources: list["SourceItem"], claim: str,
+                     fallback: int = 3) -> tuple[list["SourceItem"], str]:
+    """剪掉与主张零重叠的来源，返回 (新表, 说明)。
+
+    为什么整表剪：2026-12-23 18:09 那轮 3 条候选全部 `precheck strength=0<1` 被拒，
+    但每次仍然把整表（含 factcheck.org 搜出来的无关文章）塞进 prompt，并触发
+    page_excerpt 去抓这些无关页面。零重叠来源对判定没有贡献，只会花钱和带偏模型。
+    全表都是 0 时只留最强 fallback 条，交给 EVIDENCE_PRECHECK_MIN 判死，不在这里假装有证据。
+    """
+    if not sources:
+        return [], ""
+    scored = [(relevance_strength(s, claim), s) for s in sources]
+    keep = [s for sc, s in scored if sc > 0]
+    if keep:
+        dropped = len(sources) - len(keep)
+        return keep, (f"relevance_drop {dropped}" if dropped else "")
+    top = [s for _, s in sorted(scored, key=lambda t: -t[0])[:max(1, fallback)]]
+    return top, f"relevance_fallback {len(top)}/{len(sources)}"
+
+
 def relevance_strength(source: "SourceItem", claim: str) -> int:
     """来源与主张的稀有词重叠强度（URL slug + 标题 + 摘要都算，数字权重 2）。"""
     tokens = rare_tokens(claim)
@@ -1673,6 +1693,16 @@ def research_urls(
     if seed_items:
         seed_set = {it.url for it in seed_items}
         found_src = seed_items + [s for s in found_src if s.url not in seed_set]
+    # 2026-12-23 21:1x：零相关来源会撑大 prompt、把模型引向错证据，还会让下面的
+    # page_excerpt 去抓一堆无关页面（每条都是一次真实 HTTP）。18:09 那轮 3 条候选
+    # 全是 strength=0 却被整表送进起草，白付了三次 LLM。这里按"稀有词重叠"整表剪
+    # 一遍：保留 strength>0 的来源；若全为 0，则只留最强 3 条（不把候选钉死成 0 来源，
+    # 判据交给 write_note 的 EVIDENCE_PRECHECK_MIN）。
+    if os.getenv("RESEARCH_RELEVANCE_DROP", "true").strip().lower() not in ("false", "0", "no"):
+        found_src, prune_reason = prune_irrelevant(found_src, post_text)
+        if prune_reason:
+            reasons.append(prune_reason)
+
     # 2026-12-23：排名靠前但**没有摘要**的来源，补一段页面原文（bing 通道只回标题，
     # 模型拿 4 个官方域名仍判 NOT ENOUGH EVIDENCE）。只补前 N 条、只补权威/核查站组，
     # 判据零放宽：URL 已在上面过 200 预检，原文只是让模型看得到证据句。

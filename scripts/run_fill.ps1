@@ -237,7 +237,7 @@ for ($r = 1; $r -le $MaxRounds; $r++) {
     Say ("round {0}: exit={1} +{2} submitted -> AoE week {3}/{4}, window {5}/{6}" -f `
         $r, $exit, $gained, $after.week_count, $after.week_target, $after.window_used, $after.window_limit)
     if ($tail -match 'HALT ') { Alert "server-side HALT reported in round $r; see $log"; break }
-    if ($tail -match 'server_cap_reached|daily limit|rolling 24h window is full|429|rate limit') {
+    if ($tail -match 'server_cap_reached|daily limit|rolling 24h window is full|rate limit exceeded') {
         Say "STOP: server-side limit hit."
         break
     }
