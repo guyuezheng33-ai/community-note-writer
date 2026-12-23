@@ -47,6 +47,17 @@ class TestRetrievalOk(TestCase):
         self.assertEqual(detail["ddg"], "challenge")
         self.assertEqual(detail["harnyx"], "no_key")
 
+    def test_harnyx_with_insufficient_credits_ledger_is_dead(self):
+        # 2026-12-23 实测：余额耗尽的任务 5 秒秒失败，30 分钟冷却后又"看起来可用"，
+        # 只看 available/cooldown 会让体检误判，所以用账本最后一条错误兜底。
+        with mock.patch.object(search_health, "_harnyx_last_error",
+                               return_value="task failed: insufficient_credits quota exhausted"):
+            with mock.patch("note_writer.harnyx.available", return_value=True), \
+                 mock.patch("note_writer.harnyx.in_cooldown", return_value=False):
+                ok, msg = search_health.harnyx_alive()
+        self.assertFalse(ok)
+        self.assertEqual(msg, "no_credits")
+
     def test_alive_when_harnyx_ready_even_if_ddg_dead(self):
         with mock.patch.object(search_health, "harnyx_alive", return_value=(True, "ok")):
             ok, _ = search_health.retrieval_ok(fetch=lambda u, p, h, t: CHALLENGE_PAGE)

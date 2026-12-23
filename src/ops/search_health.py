@@ -50,6 +50,26 @@ def ddg_alive(fetch=None) -> tuple[bool, str]:
     return True, f"ok:{hits}"
 
 
+def _harnyx_last_error() -> str:
+    """读 Harnyx 用量账本最后一条记录的错误信息（进程重启后 LAST_ERROR 会丢）。"""
+    import json
+    from pathlib import Path
+
+    ledger = Path(__file__).resolve().parents[2] / "data" / "ops" / "harnyx_tasks.jsonl"
+    try:
+        last = None
+        with open(ledger, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    last = line
+        if not last:
+            return ""
+        return str(json.loads(last).get("error") or "")
+    except (OSError, ValueError):
+        return ""
+
+
 def harnyx_alive() -> tuple[bool, str]:
     try:
         from note_writer import harnyx
@@ -60,6 +80,11 @@ def harnyx_alive() -> tuple[bool, str]:
             return False, "no_key"
         if harnyx.in_cooldown():
             return False, "cooldown"
+        # 2026-12-23：余额耗尽时任务会在 5 秒内秒失败，冷却 30 分钟后又"看起来可用"。
+        # 只看 available/cool­down 会让轮前体检误判成"有可用通道"，白白跑一轮。
+        # 账本最后一条若仍是 insufficient_credits，就直接判死，等充值后再恢复。
+        if "insufficient_credits" in _harnyx_last_error():
+            return False, "no_credits"
         return True, "ok"
     except Exception as exc:  # noqa: BLE001
         return False, f"error:{type(exc).__name__}"
