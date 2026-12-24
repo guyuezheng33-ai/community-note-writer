@@ -127,10 +127,10 @@ a dollar figure. With prices unset, the reported cost is `None` — never a gues
 |---|---|
 | Notes submitted | 65 (46 in scoring week 1, 9 in week 2) |
 | Decisions received | 5 (1 CRH, 4 Not Helpful); 54 inside the 14-day decision window |
-| Total operating cost | $17.04 (12.9M input / 6.7M output tokens, unit prices configured) |
+| Total operating cost | $17.04 (13.13M input / 6.77M output tokens, unit prices configured) |
 | Unit economics | ≈ $0.26 per submitted note, ≈ $0.007 per refused candidate |
 | Quota observed | 10 notes / rolling 24h |
-| Quality gates | 730 unit tests (95 files) + 24-assertion API contract audit, all green |
+| Quality gates | 730 unit tests (95 modules) + 24-assertion API contract audit, all green, 3 consecutive clean runs |
 | Model | Qwen3.8-27B, open weights, 27B total = active (both bonus tiers) |
 
 Cost is controlled structurally, not retrospectively: an evidence pre-check refuses candidates

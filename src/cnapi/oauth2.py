@@ -12,8 +12,9 @@ Verified on real traffic 2026-12-23:
   * ``/2/evaluate_note`` (the path the gate uses today) still works on 1.0a,
     so evaluate is NOT a blocker; quota is.
 
-The bearer is obtained once through the PKCE flow
-(``data/ops/_design/oauth2_pkce.py``) and refreshed here with
+The bearer is obtained once through the OAuth 2.0 PKCE Authorization Code flow
+(authorize URL in a browser -> ``http://localhost:8080`` callback -> code for
+token; see ``RUNBOOK.md`` §OAuth) and refreshed here with
 ``grant_type=refresh_token`` because ``offline.access`` was requested.
 
 Everything here is fail-soft: any error returns ``None`` and records
